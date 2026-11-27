@@ -44,7 +44,8 @@ def sha256(path: Path) -> str:
 
 def nvidia_smi(args: list[str]) -> str:
     out = subprocess.run(
-        ["nvidia-smi", *args], capture_output=True, text=True, timeout=30, check=True
+        ["nvidia-smi", *args], capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=30, check=True,
     )
     return out.stdout.strip()
 

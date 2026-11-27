@@ -442,6 +442,7 @@ class TripoSRAdapter:
                 subprocess.run(
                     ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                     capture_output=True, text=True, timeout=10,
+                    encoding="utf-8", errors="replace",
                 )
             except (OSError, subprocess.TimeoutExpired):
                 pass

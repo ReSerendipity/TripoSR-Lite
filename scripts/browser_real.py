@@ -269,7 +269,7 @@ def mesh_stats(path: Path) -> dict:
         try:
             proc = subprocess.run(
                 [str(python), "-c", MESH_PROBE, str(path)],
-                capture_output=True, text=True, encoding="utf-8", timeout=180,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
             )
             if proc.returncode != 0:
                 return {"error": (proc.stderr or "").strip()[-400:]}
