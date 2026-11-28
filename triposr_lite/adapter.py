@@ -515,6 +515,12 @@ class TripoSRAdapter:
                 on_stage(stage, progress)
 
         out_dir = self._new_artifact_dir()
+        # The upstream ``run.py`` writes ``<output_dir>/0/mesh.glb`` (and
+        # renders/textures) but historically creates that per-image directory
+        # only in the background-removal branch. Pre-create it here so the
+        # ``--no-remove-bg`` path cannot fail at export time. ``external/`` is
+        # gitignored, so this CLI-side guard is the durable fix.
+        (out_dir / "0").mkdir(parents=True, exist_ok=True)
         image_path = out_dir / f"input{_sanitize_suffix(filename)}"
         image_path.write_bytes(image_bytes)
 

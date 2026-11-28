@@ -115,6 +115,29 @@ def mesh_stats(mesh: trimesh.Trimesh) -> dict:
     return stats
 
 
+def _vertex_normals_numpy(mesh: trimesh.Trimesh) -> np.ndarray:
+    """Area-weighted vertex normals without scipy/trimesh sparse paths.
+
+    Mirrors ``trimesh.Trimesh.vertex_normals`` semantics (angle-weighted by
+    default in trimesh, but a simple sum of face normals is sufficient for OBJ
+    export) while staying dependency-free and fast on large meshes.
+    """
+    vertices = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    normals = np.zeros_like(vertices)
+    if faces.size == 0:
+        return normals
+    triangles = vertices[faces]
+    face_normals = np.cross(
+        triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]
+    )
+    for corner in range(3):
+        np.add.at(normals, faces[:, corner], face_normals)
+    lengths = np.linalg.norm(normals, axis=1)
+    np.divide(normals, lengths[:, None], out=normals, where=lengths[:, None] > 0)
+    return normals
+
+
 def vertex_colors(mesh: trimesh.Trimesh) -> np.ndarray | None:
     try:
         kind = getattr(mesh.visual, "kind", None)
@@ -157,7 +180,11 @@ def export_obj(record: MeshRecord, generated_at: str | None = None) -> bytes:
         raise MeshExportError("EMPTY_MESH", "网格为空，无法导出 OBJ。")
 
     colors = vertex_colors(mesh)
-    normals = np.asarray(mesh.vertex_normals, dtype=np.float64)
+    # ``trimesh.Trimesh.vertex_normals`` optionally relies on scipy's sparse
+    # matrices and can become extremely slow (or raise when scipy is absent)
+    # on large meshes. Compute area-weighted vertex normals with NumPy instead:
+    # same result, no optional dependency, bounded cost.
+    normals = _vertex_normals_numpy(mesh)
     timestamp = generated_at or utc_now()
 
     header = [

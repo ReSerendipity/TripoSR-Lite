@@ -4,3 +4,6 @@ python-multipart>=0.0.9
 Pillow>=10.1
 numpy>=1.26
 trimesh>=4.0
+# trimesh's vertex_normals / weighted_vertex_normals optionally uses scipy sparse
+# matrices; without it large meshes take a very slow fallback path and can fail.
+scipy>=1.11

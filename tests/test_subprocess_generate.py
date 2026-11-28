@@ -70,6 +70,9 @@ def test_generate_builds_argv_and_isolated_output_dir(tmp_path, monkeypatch):
     assert dir_a != dir_b
     assert dir_a.parent == tmp_path / "results"
     assert dir_a.name.startswith("app-")
+    # The upstream export writes into <output_dir>/0/ even with --no-remove-bg;
+    # the CLI must pre-create it so the export cannot fail with FileNotFoundError.
+    assert (dir_a / "0").is_dir()
 
     request = json.loads((dir_a / "request.json").read_text(encoding="utf-8"))
     argv = request["argv"]
