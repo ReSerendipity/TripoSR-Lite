@@ -1,6 +1,7 @@
 """DEMO mesh + OBJ/GLB export structure and round-trips."""
 
 import io
+import json
 import struct
 
 import numpy as np
@@ -15,6 +16,7 @@ from triposr_lite.meshes import (
     export_glb,
     export_obj,
     inspect_glb,
+    mesh_health,
     mesh_payload,
     mesh_stats,
 )
@@ -40,6 +42,104 @@ def test_demo_mesh_is_deterministic():
     assert first.visual.kind == "vertex"
 
 
+def test_demo_mesh_health_is_json_safe_and_warns_only_about_uv():
+    health = mesh_health(build_demo_mesh())
+
+    assert health["vertices"] == 642
+    assert health["faces"] == 1280
+    assert health["normals_available"] is True
+    assert health["normals_finite"] is True
+    assert health["uv_present"] is False
+    assert health["ok"] is True  # Missing UV is advisory, not a structural error.
+    assert [warning["code"] for warning in health["warnings"]] == ["UV_MISSING"]
+    json.dumps(health)
+
+
+def test_mesh_health_accepts_valid_uv():
+    mesh = trimesh.Trimesh(
+        vertices=[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        faces=[[0, 1, 2]],
+        process=False,
+    )
+    mesh.visual = trimesh.visual.TextureVisuals(
+        uv=np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], dtype=np.float32),
+    )
+
+    health = mesh_health(mesh)
+
+    assert health["uv_present"] is True
+    assert health["ok"] is True
+    assert "UV_MISSING" not in {warning["code"] for warning in health["warnings"]}
+    assert "UV_INVALID" not in {warning["code"] for warning in health["warnings"]}
+
+
+def test_mesh_health_flags_non_finite_vertices_as_structural_error():
+    mesh = trimesh.Trimesh(
+        vertices=[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [np.nan, 1.0, 0.0]],
+        faces=[[0, 1, 2]],
+        process=False,
+    )
+
+    health = mesh_health(mesh)
+
+    assert health["ok"] is False
+    assert "NON_FINITE_VERTICES" in {warning["code"] for warning in health["warnings"]}
+
+
+def test_mesh_health_flags_empty_mesh_and_invalid_face_indices():
+    empty_health = mesh_health(trimesh.Trimesh())
+    assert empty_health["ok"] is False
+    assert "EMPTY_MESH" in {warning["code"] for warning in empty_health["warnings"]}
+
+    mesh = trimesh.Trimesh(
+        vertices=[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        faces=[[0, 1, 2]],
+        process=False,
+    )
+    mesh.faces = np.array([[0, 1, 3]])
+    invalid_health = mesh_health(mesh)
+    assert invalid_health["ok"] is False
+    assert "INVALID_FACE_INDICES" in {warning["code"] for warning in invalid_health["warnings"]}
+
+
+def test_mesh_health_flags_invalid_uv_without_rejecting_mesh():
+    mesh = trimesh.Trimesh(
+        vertices=[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        faces=[[0, 1, 2]],
+        process=False,
+    )
+    mesh.visual = trimesh.visual.TextureVisuals(uv=np.zeros((2, 2), dtype=np.float32))
+
+    health = mesh_health(mesh)
+
+    assert health["uv_present"] is True
+    assert health["ok"] is True
+    assert "UV_INVALID" in {warning["code"] for warning in health["warnings"]}
+
+
+def test_mesh_health_turns_optional_attribute_failures_into_warnings(monkeypatch):
+    mesh = trimesh.Trimesh(
+        vertices=[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        faces=[[0, 1, 2]],
+        process=False,
+    )
+    mesh.visual = trimesh.visual.TextureVisuals(uv=np.zeros((3, 2), dtype=np.float32))
+
+    def unavailable(*_args, **_kwargs):
+        raise RuntimeError("optional attribute unavailable")
+
+    monkeypatch.setattr(np, "cross", unavailable)
+    monkeypatch.setattr(trimesh.visual.TextureVisuals, "uv", property(unavailable))
+
+    health = mesh_health(mesh)
+
+    assert health["normals_available"] is False
+    assert health["uv_present"] is False
+    assert health["ok"] is True
+    codes = {warning["code"] for warning in health["warnings"]}
+    assert {"NORMALS_MISSING", "UV_INVALID"} <= codes
+
+
 def test_payload_flags_demo_and_matches_buffers():
     record = _record()
     payload = mesh_payload(record)
@@ -55,6 +155,7 @@ def test_payload_flags_demo_and_matches_buffers():
     assert len(payload["colors"]) == 3 * 642
     assert all(0.0 <= value <= 1.0 for value in payload["colors"])
     assert stats["watertight"] is True
+    assert payload["health"] == mesh_health(record.mesh)
 
 
 def test_obj_export_has_headers_and_valid_indices():

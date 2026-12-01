@@ -115,6 +115,92 @@ def mesh_stats(mesh: trimesh.Trimesh) -> dict:
     return stats
 
 
+def mesh_health(mesh: trimesh.Trimesh) -> dict:
+    """Return advisory, JSON-safe checks without changing geometry or export policy."""
+    vertices = np.asarray(mesh.vertices)
+    faces = np.asarray(mesh.faces)
+    vertex_count = int(len(vertices))
+    face_count = int(len(faces))
+    warnings: list[dict[str, str]] = []
+
+    def warn(code: str, message: str) -> None:
+        warnings.append({"code": code, "message": message})
+
+    vertices_finite = bool(np.isfinite(vertices).all())
+    if not vertices_finite:
+        warn("NON_FINITE_VERTICES", "网格顶点包含 NaN 或无穷值。")
+
+    face_indices_valid = bool(
+        faces.ndim == 2
+        and faces.shape[1] == 3
+        and np.issubdtype(faces.dtype, np.integer)
+        and np.all((faces >= 0) & (faces < vertex_count))
+    )
+    if not face_indices_valid:
+        warn("INVALID_FACE_INDICES", "网格面的索引形状或范围无效。")
+
+    if vertex_count == 0 or face_count == 0:
+        warn("EMPTY_MESH", "网格没有顶点或面，无法形成可预览/导出的几何。")
+
+    normals_available = False
+    normals_finite = False
+    try:
+        if vertices.ndim != 2 or vertices.shape[1] != 3 or not face_indices_valid:
+            raise ValueError("mesh geometry cannot be used to compute normals")
+        points = np.asarray(vertices, dtype=np.float64)
+        triangles = points[faces]
+        # Keep this health check independent of trimesh's optional sparse dependency.
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            face_normals = np.cross(
+                triangles[:, 1] - triangles[:, 0],
+                triangles[:, 2] - triangles[:, 0],
+            )
+            normals = np.zeros((vertex_count, 3), dtype=np.float64)
+            for corner in range(3):
+                np.add.at(normals, faces[:, corner], face_normals)
+            lengths = np.linalg.norm(normals, axis=1)
+            np.divide(normals, lengths[:, None], out=normals, where=lengths[:, None] > 0)
+        normals_available = True
+        normals_finite = bool(np.isfinite(normals).all())
+    except Exception:  # noqa: BLE001 - optional NumPy normal calculation becomes advisory
+        warn("NORMALS_MISSING", "无法获得可用的顶点法线。")
+    if normals_available and not normals_finite:
+        warn("NORMALS_NON_FINITE", "顶点法线包含 NaN 或无穷值。")
+
+    uv_present = False
+    try:
+        raw_uv = getattr(mesh.visual, "uv", None)
+    except Exception:  # noqa: BLE001 - only this optional property read becomes advisory
+        warn("UV_INVALID", "无法读取 UV 属性；缺少 UV 不会阻止现有 OBJ/GLB 导出。")
+    else:
+        if raw_uv is None:
+            warn("UV_MISSING", "网格缺少 UV；缺少 UV 不会阻止现有 OBJ/GLB 导出。")
+        else:
+            uv_present = True
+            try:
+                uv = np.asarray(raw_uv)
+                uv_valid = bool(
+                    uv.shape == (vertex_count, 2)
+                    and np.issubdtype(uv.dtype, np.number)
+                    and np.isfinite(uv).all()
+                )
+            except (TypeError, ValueError):
+                uv_valid = False
+            if not uv_valid:
+                warn("UV_INVALID", "UV 的形状或数值无效；UV 问题不会阻止现有 OBJ/GLB 导出。")
+
+    ok = vertex_count > 0 and face_count > 0 and vertices_finite and face_indices_valid
+    return {
+        "vertices": vertex_count,
+        "faces": face_count,
+        "normals_available": normals_available,
+        "normals_finite": normals_finite,
+        "uv_present": uv_present,
+        "ok": ok,
+        "warnings": warnings,
+    }
+
+
 def _vertex_normals_numpy(mesh: trimesh.Trimesh) -> np.ndarray:
     """Area-weighted vertex normals without scipy/trimesh sparse paths.
 
@@ -164,6 +250,7 @@ def mesh_payload(record: MeshRecord) -> dict:
             "positions": positions.tolist(),
             "indices": indices.tolist(),
             "colors": colors.reshape(-1).round(4).tolist() if colors is not None else [],
+            "health": mesh_health(mesh),
         }
     )
     return payload

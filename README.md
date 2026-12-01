@@ -2,7 +2,7 @@
 
 本地单图生成 3D 网格的工作台：导入一张 PNG/JPEG，按需加载 [TripoSR](https://github.com/VAST-AI-Research/TripoSR)，在 Three.js 里预览，导出 OBJ / GLB。默认只监听 `127.0.0.1`，不上传图片、不调用云端 API。
 
-**当前验证状态：`MODEL_TESTED`（2026-11-25，RTX 5070 Ti Laptop 12 GB）** —— 官方 `run.py` + `stabilityai/TripoSR` 权重在本机完成真实单图 → 网格推理，导出 OBJ/GLB（42,076 顶点 / 84,156 面，watertight），证据见 [`reports/triposr/phase-c.md`](reports/triposr/phase-c.md)。
+**上游真实推理已实测：`MODEL_TESTED`（2026-11-25，RTX 5070 Ti Laptop 12 GB）；工作台 `verification_status` 字段为 `CODE_READY_MODEL_UNTESTED`** —— 官方 `run.py` + `stabilityai/TripoSR` 权重在本机完成真实单图 → 网格推理，导出 OBJ/GLB（42,076 顶点 / 84,156 面，watertight），证据见 [`reports/triposr/phase-c.md`](reports/triposr/phase-c.md)。
 
 注意：工作台自身的 `.venv`（Python 3.12.13）仍未安装 torch / 上游 `tsr`，但应用进程已不再 `import torch`：就绪探测改为在隔离运行时 `external/TripoSR/.venv` 里做短超时 `torch/tsr` 探测，推理则调用监督脚本子进程。R4-B 已完成真实 GLB 浏览器闭环；R5-A 补齐 OBJ 下载校验与失败分支证据（本阶段不加载模型、不下载权重）。未就绪时界面显示 `NOT_READY`，预览区展示明确标注 `DEMO` 的程序生成占位网格，不冒充推理结果。
 
@@ -18,7 +18,8 @@
 3. 本地 Three.js 预览：旋转、缩放、平移、复位视角、线框切换。
 4. 导出 OBJ（默认必备）与 GLB（trimesh 原生导出；只含顶点色，不含烘焙贴图）。
 5. 无权重时 `NOT_READY` + `DEMO` 演示网格；导出文件名与文件头都带 DEMO 标记。
-6. 输入校验（格式、损坏文件、体积、分辨率）与机器可读错误码。
+6. 预览与导出前轻量网格体检（顶点/面、法线、UV）；只显示咨询提示，不改变 OBJ/GLB 几何，也不因缺 UV 拒绝导出。
+7. 输入校验（格式、损坏文件、体积、分辨率）与机器可读错误码。
 
 ## 快速开始
 
@@ -31,6 +32,21 @@ python -m triposr_lite serve --host 127.0.0.1 --port 7861
 ```
 
 打开 <http://127.0.0.1:7861>。也可直接双击 `start-local.cmd`（首次会自动建 venv 并装依赖）。
+
+### 无 torch 也可启动
+
+应用自身的 `.venv` 只需安装 `requirements.txt`，不需要 torch / 上游 `tsr`。即使没有 `external/TripoSR` 外部运行时或 `models/triposr` 权重，服务仍可启动：`/api/model` 返回 `NOT_READY`，`/api/demo` 提供 DEMO 网格预览；提交图片后的 `NOT_READY` 任务可导出同一 DEMO 的 OBJ/GLB，文件会带 DEMO 标记。只有真实生成才需要外部运行时与权重。
+
+另开一个 PowerShell 窗口，验证应用解释器导入后未加载 torch，并检查无权重时的接口状态：
+
+```powershell
+cd C:\Users\Doro\APP\repository\TripoSR-Lite
+.\.venv\Scripts\python.exe -c "import sys; import triposr_lite.app; assert 'torch' not in sys.modules; print('torch not loaded')"
+(Invoke-RestMethod http://127.0.0.1:7861/api/model).probe.state
+(Invoke-RestMethod http://127.0.0.1:7861/api/demo).mesh.health | ConvertTo-Json
+```
+
+预期依次看到 `torch not loaded`、`NOT_READY` 和 DEMO 的体检 JSON。
 
 只查看模型状态（不下载权重、不启动服务）：
 
@@ -189,6 +205,7 @@ python scripts\browser_real.py --base-url http://127.0.0.1:8876 `
 - `OBJ`：`# TripoSR-Lite OBJ export` 文件头，含 source / label / 顶点面数、`v`（带 RGB 扩展色）、`vn`、`f v//vn`。
 - `GLB`：标准 glTF 2.0 二进制容器；节点名 `DEMO_NON_INFERENCE`（演示）或 `TRIPOSR_MESH`（推理结果）。
 - DEMO 导出的文件名固定为 `triposr_lite-demo.obj/.glb`，响应头带 `X-TripoSR-Demo: true`。
+- 预览 JSON 的 `mesh.health` 与导出响应头 `X-TripoSR-Mesh-Health` / `X-TripoSR-Mesh-Warnings` 使用同一轻量体检；缺 UV 等咨询提示不改变几何，也不拒绝合法导出。
 - 当前版本不烘焙贴图（上游 `--bake-texture` 依赖 xatlas，未纳入首版）。
 
 ## HTTP 接口
@@ -202,8 +219,8 @@ python scripts\browser_real.py --base-url http://127.0.0.1:8876 `
 | POST | `/api/jobs` | 创建任务；未就绪返回 `NOT_READY` + DEMO 网格 |
 | GET | `/api/jobs/{id}` | 任务状态、进度、网格 |
 | POST | `/api/jobs/{id}/cancel` | 请求取消；子进程运行中会终止整个进程树 |
-| GET | `/api/jobs/{id}/mesh` | 网格 JSON（positions / indices / colors / stats） |
-| GET | `/api/jobs/{id}/export?format=obj\|glb` | 导出文件 |
+| GET | `/api/jobs/{id}/mesh` | 网格 JSON（positions / indices / colors / stats / health） |
+| GET | `/api/jobs/{id}/export?format=obj\|glb` | 导出文件；带网格体检状态与 warning codes 响应头 |
 
 任务状态：`QUEUED`、`RUNNING`、`NOT_READY`、`DONE`、`FAILED`、`TIMEOUT`、`CANCEL_REQUESTED`、`CANCELLED`。
 
@@ -214,7 +231,7 @@ pip install -r requirements-dev.txt
 python -m pytest tests -q
 ```
 
-覆盖输入校验、前景提示、模型探测、任务状态机（取消 / 超时 / 失败）、DEMO 分支、OBJ/GLB 结构与回读、API 端到端、失败分支证据（`termination.json` / 不写 mesh / 409 导出）以及浏览器脚本的 OBJ 头解析与格式选择。测试不需要 GPU、不需要权重，也不联网；当前 **83 项**全部通过（2026-11-25）。
+覆盖输入校验、前景提示、模型探测、任务状态机（取消 / 超时 / 失败）、DEMO 分支、网格体检、OBJ/GLB 结构与回读、API 端到端、失败分支证据（`termination.json` / 不写 mesh / 409 导出）以及浏览器脚本的 OBJ 头解析与格式选择。测试不需要 GPU、不需要权重，也不联网；通过项数、失败数和耗时以实际命令输出为准。
 
 ## 许可
 

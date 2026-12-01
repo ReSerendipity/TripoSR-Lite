@@ -22,6 +22,7 @@ from .meshes import (
     build_demo_mesh,
     export_glb,
     export_obj,
+    mesh_health,
     mesh_payload,
 )
 from .store import MeshStore
@@ -178,11 +179,14 @@ def create_app(
         if fmt not in {"obj", "glb"}:
             return error_response(400, "INVALID_FORMAT", f"只支持 obj / glb，收到 {format}。")
 
+        health = mesh_health(record.mesh)
         try:
             data = export_obj(record) if fmt == "obj" else export_glb(record)
         except MeshExportError as exc:
             return error_response(500, exc.code, exc.message, exc.detail)
 
+        health_status = "error" if not health["ok"] else "warning" if health["warnings"] else "ok"
+        warning_codes = ",".join(warning["code"] for warning in health["warnings"])
         stem = "triposr_lite-demo" if record.is_demo else f"triposr_lite-{job.id}"
         filename = f"{stem}.{fmt}"
         media = "text/plain; charset=utf-8" if fmt == "obj" else "model/gltf-binary"
@@ -190,6 +194,8 @@ def create_app(
             "Content-Disposition": f"attachment; filename=\"{filename}\"; filename*=UTF-8''{quote(filename)}",
             "X-TripoSR-Demo": "true" if record.is_demo else "false",
             "X-TripoSR-Source": record.source,
+            "X-TripoSR-Mesh-Health": health_status,
+            "X-TripoSR-Mesh-Warnings": warning_codes,
             "Cache-Control": "no-store",
         }
         return Response(content=data, media_type=media, headers=headers)

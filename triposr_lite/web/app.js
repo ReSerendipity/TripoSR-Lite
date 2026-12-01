@@ -216,6 +216,27 @@ function fitView(geometry) {
   view.fit = { center: center.clone(), distance };
 }
 
+function updateExportNote() {
+  const health = state.mesh?.health || {};
+  const warnings = Array.isArray(health.warnings) ? health.warnings : [];
+  const isDemo = state.mesh?.demo ?? state.job?.demo ?? false;
+  const sourceNote = isDemo
+    ? '当前为 DEMO 演示网格，导出文件会带 DEMO 标记'
+    : '导出为本地文件，不上传任何内容';
+  const normalStatus = health.normals_available && health.normals_finite
+    ? '法线可用且有限'
+    : health.normals_available ? '法线非有限' : '法线缺失';
+  const uvStatus = warnings.some((warning) => warning.code === 'UV_INVALID')
+    ? 'UV 无效'
+    : !health.uv_present ? 'UV 缺失' : 'UV 有效';
+  const healthStatus = health.ok === false ? '存在结构错误' : warnings.length ? '有咨询提示' : '通过';
+  const warningMessages = warnings
+    .map((warning) => `${warning.code}: ${warning.message || ''}`)
+    .join('；');
+  ui.exportNote.textContent = `${sourceNote}。导出前体检：${healthStatus}；${normalStatus}；${uvStatus}。`
+    + (warningMessages ? ` ${warningMessages}` : '');
+}
+
 function renderMesh(meshPayload) {
   if (!view.ready) return;
   disposeObject();
@@ -263,9 +284,7 @@ function renderMesh(meshPayload) {
   ui.demoBadge.hidden = !meshPayload.demo;
   ui.meshMeta.textContent = meshPayload.demo ? 'DEMO placeholder' : 'TripoSR output';
   ui.meshStats.textContent = `${fmtInt(stats.vertices)} verts · ${fmtInt(stats.faces)} faces · watertight ${stats.watertight ? 'yes' : 'no'}`;
-  ui.exportNote.textContent = meshPayload.demo
-    ? '当前为 DEMO 演示网格，导出文件会带 DEMO 标记'
-    : '导出为本地文件，不上传任何内容';
+  updateExportNote();
 }
 
 function resetView() {
@@ -374,9 +393,7 @@ function applyJob(payload, { includeProbe = false } = {}) {
   ui.exportObjBtn.disabled = !hasMesh;
   ui.exportGlbBtn.disabled = !hasMesh;
   if (hasMesh) {
-    ui.exportNote.textContent = job.demo
-      ? '当前为 DEMO 演示网格，导出文件会带 DEMO 标记'
-      : '导出为本地文件，不上传任何内容';
+    updateExportNote();
   }
 
   if (includeProbe && payload.probe) {

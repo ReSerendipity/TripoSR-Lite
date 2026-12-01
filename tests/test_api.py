@@ -40,6 +40,14 @@ def test_demo_endpoint_is_explicitly_labelled(client):
     assert "不是 TripoSR 推理结果" in payload["note"]
     assert len(payload["mesh"]["positions"]) == 3 * 642
     assert payload["mesh"]["stats"]["faces"] == 1280
+    health = payload["mesh"]["health"]
+    assert health["vertices"] == 642
+    assert health["faces"] == 1280
+    assert health["normals_available"] is True
+    assert health["normals_finite"] is True
+    assert health["uv_present"] is False
+    assert health["ok"] is True
+    assert [warning["code"] for warning in health["warnings"]] == ["UV_MISSING"]
 
 
 def test_inspect_returns_foreground_hint(client):
@@ -90,6 +98,10 @@ def test_not_ready_job_flow_and_obj_export(client):
     assert obj.headers["content-type"].startswith("text/plain")
     assert "triposr_lite-demo.obj" in obj.headers["content-disposition"]
     assert obj.headers["x-triposr-demo"] == "true"
+    assert obj.headers["x-triposr-mesh-health"] == "warning"
+    assert obj.headers["x-triposr-mesh-warnings"] == "UV_MISSING"
+    assert obj.headers["x-triposr-mesh-health"].encode("ascii")
+    assert obj.headers["x-triposr-mesh-warnings"].encode("ascii")
     assert obj.content.startswith(b"# TripoSR-Lite OBJ export")
     assert b"# source: demo" in obj.content
     assert b"# label: DEMO" in obj.content
@@ -105,6 +117,10 @@ def test_glb_export_header(client):
     assert glb.headers["content-type"] == "model/gltf-binary"
     assert glb.content[:4] == b"glTF"
     assert glb.headers["x-triposr-source"] == "demo"
+    assert glb.headers["x-triposr-mesh-health"] == "warning"
+    assert glb.headers["x-triposr-mesh-warnings"] == "UV_MISSING"
+    assert glb.headers["x-triposr-mesh-health"].encode("ascii")
+    assert glb.headers["x-triposr-mesh-warnings"].encode("ascii")
 
 
 def test_invalid_export_format_is_rejected(client):
@@ -139,6 +155,8 @@ def test_static_ui_and_threejs_are_served(client):
     assert app_js.status_code == 200
     assert "OrbitControls" in app_js.text
     assert "DEMO" in app_js.text
+    assert "function updateExportNote()" in app_js.text
+    assert "导出前体检" in app_js.text
 
     three = client.get("/assets/vendor/three.module.js")
     assert three.status_code == 200
