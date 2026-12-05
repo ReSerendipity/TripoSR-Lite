@@ -24,7 +24,7 @@
 ## 快速开始
 
 ```powershell
-cd C:\Users\Doro\APP\repository\TripoSR-Lite
+cd <仓库根>
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
@@ -40,7 +40,7 @@ python -m triposr_lite serve --host 127.0.0.1 --port 7861
 另开一个 PowerShell 窗口，验证应用解释器导入后未加载 torch，并检查无权重时的接口状态：
 
 ```powershell
-cd C:\Users\Doro\APP\repository\TripoSR-Lite
+cd <仓库根>
 .\.venv\Scripts\python.exe -c "import sys; import triposr_lite.app; assert 'torch' not in sys.modules; print('torch not loaded')"
 (Invoke-RestMethod http://127.0.0.1:7861/api/model).probe.state
 (Invoke-RestMethod http://127.0.0.1:7861/api/demo).mesh.health | ConvertTo-Json
@@ -100,9 +100,11 @@ Service；探测 2 秒超时，任何失败（服务不可达、契约不符、�
 ## 更新
 
 桌面壳加载页提供「检查更新」。它与官网下载走**同一套完整包资产**：
-`TripoSR-Lite-Setup-v<version>.exe` + 同目录的 `TripoSR-Lite-Data.7z.001..NNN` + `SHA256SUMS`。
-点击一次检查，确认后再次点击授权下载；校验 SHA256 后应用有序退出，安装器以 `/S /RELAUNCH`
-静默安装并在结束时自动把应用拉起。没有差分/增量第二条产线。Release 资产默认不动。
+`TripoSR-Lite-Setup-v<version>.exe` + 同目录的 `TripoSR-Lite-Data.7z.001..NNN` + `SHA256SUMS` + `SHA256SUMS.sig`。
+Sig 是更新器唯一信任根：更新器先用内置 `family-release-2026` 公钥验签清单，再校验安装包与分卷 SHA256；
+缺少签名或验签失败直接拒绝安装。发布前用 `scripts/release/sign_release.ps1` 生成清单与签名。
+点击一次检查，确认后再次点击授权下载；校验 SHA256 后应用有序退出，更新助手等待安装结果并做健康检查，
+失败时回滚 `app/` 并重启旧版本。没有差分/增量第二条产线。Release 资产默认不动。
 
 无 GitHub remote 的本机 checkout 上，更新源默认 `ReSerendipity/TripoSR-Lite`；
 可用 `TRIPOSR_UPDATE_REPO=owner/repo` 覆盖。端到端验收 workflow 为
@@ -240,7 +242,7 @@ python -m pytest tests -q
 - DINOv2 ViT-B/16（`facebook/dino-vitb16`）：**Apache-2.0**。
 - rembg：**MIT**；u2net 权重来自 U-2-Net（**Apache-2.0**）。
 - Three.js：**MIT**。
-- 逐项说明见 [`docs/MODELS.md`](docs/MODELS.md)、[`NOTICE`](NOTICE)、[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+- 逐项说明见 [`docs/MODELS.md`](docs/MODELS.md)、[`NOTICE`](NOTICE)、[`THIRD_PARTY_NOTICES.md`](docs/THIRD_PARTY_NOTICES.md)。
 - 本仓库**不包含**任何模型权重；权重许可不因本项目而改变。
 
 ## 已知限制
@@ -259,3 +261,7 @@ python -m pytest tests -q
 - 取消、超时、GPU busy、显存不足仍为 fake supervisor / 假进程单测；真实推理下未演练（留待 R5-B 串行 GPU，启动前重测显存与计算进程）。
 - 仅 `examples/chair.png` 单样本；其他主体、分辨率、JPEG 输入与极端前景占比未覆盖。
 - CPU 推理路径、多任务并发、`MESH_EVICTED` 未覆盖；浏览器仅 Edge headless 1440×1000。
+
+## 架构
+
+组件依赖、数据流、外部运行时与变更影响面见 [ARCHITECTURE.md](ARCHITECTURE.md)。

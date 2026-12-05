@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+﻿﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   TripoSR-Lite 桌面版 staging 组装：git 跟踪代码 + 上游代码 + 两套指定 runtime。
@@ -106,7 +106,7 @@ $archivePaths = @(
     'README.md',
     'LICENSE',
     'NOTICE',
-    'THIRD_PARTY_NOTICES.md',
+    'docs/THIRD_PARTY_NOTICES.md',
     'THIRD_PARTY_LICENSES',
     'requirements.txt',
     'requirements-dev.txt',
