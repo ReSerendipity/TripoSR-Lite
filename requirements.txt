@@ -2,7 +2,7 @@ fastapi>=0.115,<1.0
 uvicorn>=0.30,<1.0
 python-multipart>=0.0.9
 Pillow>=10.1
-numpy>=1.26
+numpy>=2.5.5
 trimesh>=4.0
 # trimesh's vertex_normals / weighted_vertex_normals optionally uses scipy sparse
 # matrices; without it large meshes take a very slow fallback path and can fail.
