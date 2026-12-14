@@ -1,5 +1,9 @@
 # TripoSR-Lite
 
+[![CI](https://github.com/ReSerendipity/TripoSR-Lite/actions/workflows/ci.yml/badge.svg)](https://github.com/ReSerendipity/TripoSR-Lite/actions/workflows/ci.yml) · [![License](https://img.shields.io/github/license/ReSerendipity/TripoSR-Lite)](LICENSE)
+
+> 治理规范：[ReSerendipity/.github/governance](https://github.com/ReSerendipity/.github/tree/main/governance)
+
 本地单图生成 3D 网格的工作台：导入一张 PNG/JPEG，按需加载 [TripoSR](https://github.com/VAST-AI-Research/TripoSR)，在 Three.js 里预览，导出 OBJ / GLB。默认只监听 `127.0.0.1`，不上传图片、不调用云端 API。
 
 **上游真实推理已实测：`MODEL_TESTED`（2026-11-25，RTX 5070 Ti Laptop 12 GB）；工作台 `verification_status` 字段为 `CODE_READY_MODEL_UNTESTED`** —— 官方 `run.py` + `stabilityai/TripoSR` 权重在本机完成真实单图 → 网格推理，导出 OBJ/GLB（42,076 顶点 / 84,156 面，watertight），证据见 [`reports/triposr/phase-c.md`](reports/triposr/phase-c.md)。
@@ -20,6 +24,16 @@
 5. 无权重时 `NOT_READY` + `DEMO` 演示网格；导出文件名与文件头都带 DEMO 标记。
 6. 预览与导出前轻量网格体检（顶点/面、法线、UV）；只显示咨询提示，不改变 OBJ/GLB 几何，也不因缺 UV 拒绝导出。
 7. 输入校验（格式、损坏文件、体积、分辨率）与机器可读错误码。
+
+**工作台实拍（2026-12-14，真实运行界面；输入为官方示例图 chair.png）**
+
+![导入后首屏：原图与前景占比提示、阶段进度条与阶段 chips](docs/assets/readme-triposr-lite-01-home-20261214.png)
+
+![生成进行态：头部「推理中」+ 阶段进度推进到加载 TripoSR](docs/assets/readme-triposr-lite-02-running-20261214.png)
+
+![生成完成态：Three.js 网格预览与体检统计（42,076 verts · 84,156 faces · watertight yes），附 OBJ/GLB 导出](docs/assets/readme-triposr-lite-03-mesh-20261214.png)
+
+*图注：2026-12-14 在本机以官方 `examples/chair.png` 真实跑通完整链路——上图为导入后（含 24.2% 粗略前景占比提示）；中图为任务进行中（顶部状态「推理中」，阶段进度条推进）；下图为完成后 Three.js 预览的真实网格（非 DEMO，DEMO 徽标已隐藏），统计行显示顶点/面数与 watertight 检查，底部为 OBJ/GLB 导出按钮。页面顶部验证状态徽标仍显示仓库自带字段 `CODE_READY_MODEL_UNTESTED`，与上述实测无关。*
 
 ## 快速开始
 
@@ -261,6 +275,14 @@ python -m pytest tests -q
 - 取消、超时、GPU busy、显存不足仍为 fake supervisor / 假进程单测；真实推理下未演练（留待 R5-B 串行 GPU，启动前重测显存与计算进程）。
 - 仅 `examples/chair.png` 单样本；其他主体、分辨率、JPEG 输入与极端前景占比未覆盖。
 - CPU 推理路径、多任务并发、`MESH_EVICTED` 未覆盖；浏览器仅 Edge headless 1440×1000。
+
+## English
+
+TripoSR-Lite is a local single-image-to-3D-mesh workbench: import a PNG/JPEG, load TripoSR on demand, preview the result in Three.js, and export OBJ/GLB. It runs a FastAPI server plus a CLI (`triposr`), and performs real inference by supervising upstream TripoSR inside an isolated external runtime (`external/TripoSR/.venv`) rather than importing torch in the app process. Real single-image mesh generation was verified on an RTX 5070 Ti Laptop (12 GB), with evidence under `reports/triposr/phase-c.md`; without weights or sufficient GPU memory the UI shows `NOT_READY` plus a clearly-marked DEMO mesh. Weights come from `stabilityai/TripoSR` (`model.ckpt` + `config.yaml`) and are never committed or shipped.
+
+![Generated mesh in the Three.js viewer with mesh stats and export buttons](docs/assets/readme-triposr-lite-03-mesh-20261214.png)
+
+*Caption: real mesh generated from the official example `chair.png` on 2026-12-14 — the Three.js preview shows the reconstructed geometry, the stats line reads "42,076 verts · 84,156 faces · watertight yes", and the OBJ/GLB export buttons are enabled. The DEMO badge is hidden because this is a genuine inference result.*
 
 ## 架构
 
