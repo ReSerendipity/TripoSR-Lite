@@ -1,6 +1,6 @@
 # TripoSR-Lite — Phase C：真实单图生成 3D（R2）
 
-- 项目：`C:/Users/Doro/APP/repository/TripoSR-Lite`
+- 项目：`<仓库根>`
 - 执行日期：2026-11-25（UTC+8）
 - 执行者：豆包（DeepSeek V4.1 Flash，未改模型）
 - 结论：**`MODEL_TESTED`**（范围：上游官方 `run.py` + `stabilityai/TripoSR` 真实权重，512×512，mc=256，fp32，batch 1，单张官方示例图；网格提取为 CPU 替换点）
@@ -41,7 +41,7 @@
 
 | 组件 | 版本 | 说明 |
 |---|---|---|
-| torch | **2.11.0+cu128** | 从 `C:/Users/Doro/APP/repository/Subtitle-Lite/.venv` 复制（含 torchgen/functorch/sympy 等依赖），未下载 wheel |
+| torch | **2.11.0+cu128** | 从 `<原 Subtitle-Lite 仓库根>/.venv` 复制（含 torchgen/functorch/sympy 等依赖），未下载 wheel |
 | transformers | **4.36.2** | 上游钉死 4.35.0，但 4.35.0 要求 `tokenizers<0.15`，0.14.x 无 cp312 wheel；实测 4.35.0 导入即拒绝 tokenizers 0.15.2 |
 | tokenizers | 0.15.2 | 与 4.36.2 兼容 |
 | huggingface_hub | 0.20.3 | 与 4.36.x 兼容，支持 `snapshot_download` |
@@ -71,7 +71,7 @@
 入口：`scripts/run_triposr_real.py`（监督脚本：显存采样、日志、退出码、导出校验；实际推理由官方 `external/TripoSR/run.py` 子进程执行）
 
 ```powershell
-cd C:\Users\Doro\APP\repository\TripoSR-Lite
+cd <仓库根>
 external\TripoSR\.venv\Scripts\python.exe scripts\run_triposr_real.py `
   --image external\TripoSR\examples\chair.png `
   --output-dir results\real-20261125-101344 `
