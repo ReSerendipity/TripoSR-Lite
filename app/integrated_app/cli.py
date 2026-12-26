@@ -340,8 +340,21 @@ def _dispatch(args: argparse.Namespace, as_json: bool, command: str) -> int:
     return EXIT_USAGE_ERROR
 
 
+def _force_utf8_streams() -> None:
+    """Windows CI 的管道默认按 cp1252 编码，中文提示会抛 UnicodeEncodeError。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
     """入口：管理 JSON 模式的 stdout 隔离生命周期。"""
+    _force_utf8_streams()
     raw = list(sys.argv[1:] if argv is None else argv)
     meta = handle_meta_command(raw, build_parser(), prog="triposr", port=7861)
     if meta is not None:
