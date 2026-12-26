@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import json
 import struct
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 
 import numpy as np
 import trimesh
@@ -20,6 +20,7 @@ DEMO_LABEL = "DEMO"
 DEMO_NOTE = "程序生成的演示网格，不是 TripoSR 推理结果，也不代表任何真实输入。"
 DEMO_NODE_NAME = "DEMO_NON_INFERENCE"
 MODEL_NODE_NAME = "TRIPOSR_MESH"
+MAX_PREVIEW_FACES = 20_000
 
 
 class MeshExportError(Exception):
@@ -37,15 +38,61 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
-@dataclass
 class MeshRecord:
-    id: str
-    mesh: trimesh.Trimesh
-    source: str  # "demo" | "model"
-    label: str
-    note: str
-    created_at: str = field(default_factory=utc_now)
-    job_id: str | None = None
+    """Mesh metadata + optional in-memory geometry.
+
+    ``mesh`` is a lazy property: after :class:`MeshStore` writes ``mesh.glb`` the
+    heavy arrays are released and reloaded only for export or preview generation.
+    """
+
+    def __init__(
+        self,
+        id: str,
+        mesh: trimesh.Trimesh | None = None,
+        source: str = "model",
+        label: str = "",
+        note: str = "",
+        created_at: str | None = None,
+        job_id: str | None = None,
+        path: Path | None = None,
+        stats: dict | None = None,
+    ):
+        self.id = id
+        self.source = source
+        self.label = label
+        self.note = note
+        self.created_at = created_at or utc_now()
+        self.job_id = job_id
+        self.path = Path(path) if path is not None else None
+        self._mesh = mesh
+        self._stats = stats or (mesh_stats(mesh) if mesh is not None and len(mesh.vertices) else None)
+
+    @property
+    def mesh(self) -> trimesh.Trimesh:
+        if self._mesh is None:
+            if self.path is None:
+                raise MeshExportError("MESH_EVICTED", "网格已释放且没有磁盘副本。")
+            loaded = trimesh.load(str(self.path))
+            if isinstance(loaded, trimesh.Scene):
+                geometries = list(loaded.geometry.values())
+                if not geometries:
+                    raise MeshExportError("MESH_EVICTED", "磁盘网格为空，无法加载。")
+                # 单几何直接返回，避免 Scene -> concatenate 丢掉 UV/material。
+                loaded = geometries[0] if len(geometries) == 1 else trimesh.util.concatenate(geometries)
+            self._mesh = loaded
+        return self._mesh
+
+    @mesh.setter
+    def mesh(self, value: trimesh.Trimesh | None) -> None:
+        self._mesh = value
+        if value is not None:
+            self._stats = mesh_stats(value)
+
+    @property
+    def stats(self) -> dict:
+        if self._stats is None:
+            self._stats = mesh_stats(self.mesh)
+        return self._stats
 
     @property
     def is_demo(self) -> bool:
@@ -54,6 +101,12 @@ class MeshRecord:
     @property
     def node_name(self) -> str:
         return DEMO_NODE_NAME if self.is_demo else MODEL_NODE_NAME
+
+    def release(self) -> None:
+        """Drop the in-memory geometry, keeping stats and the GLB path."""
+        if self._mesh is not None:
+            self._stats = mesh_stats(self._mesh)
+            self._mesh = None
 
     def as_dict(self) -> dict:
         return {
@@ -64,7 +117,7 @@ class MeshRecord:
             "demo": self.is_demo,
             "created_at": self.created_at,
             "job_id": self.job_id,
-            "stats": mesh_stats(self.mesh),
+            "stats": self.stats,
         }
 
 
@@ -196,8 +249,183 @@ def mesh_health(mesh: trimesh.Trimesh) -> dict:
         "normals_available": normals_available,
         "normals_finite": normals_finite,
         "uv_present": uv_present,
+        "watertight": bool(mesh.is_watertight),
+        "volume_positive": bool(getattr(mesh, "is_volume", False)),
         "ok": ok,
         "warnings": warnings,
+    }
+
+
+def _fill_boundary_loops(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """不依赖 networkx 的简单边界环补洞；复杂非流形网格保持原样。"""
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    if faces.size == 0:
+        return mesh
+    raw_edges = np.concatenate(
+        [faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]], axis=0
+    )
+    sorted_edges = np.sort(raw_edges, axis=1)
+    unique, counts = np.unique(sorted_edges, axis=0, return_counts=True)
+    boundary = [tuple(int(v) for v in edge) for edge, count in zip(unique, counts) if count == 1]
+    if not boundary:
+        return mesh
+    adjacency: dict[int, list[int]] = {}
+    for left, right in boundary:
+        adjacency.setdefault(left, []).append(right)
+        adjacency.setdefault(right, []).append(left)
+    remaining = {tuple(sorted(edge)) for edge in boundary}
+    loops: list[list[int]] = []
+    while remaining:
+        start_edge = next(iter(remaining))
+        start, current = start_edge
+        loop = [start]
+        previous = None
+        progressed = False
+        while True:
+            loop.append(current)
+            candidates = [node for node in adjacency.get(current, []) if node != previous]
+            if not candidates:
+                break
+            nxt = candidates[0]
+            edge = tuple(sorted((current, nxt)))
+            if edge in remaining:
+                remaining.discard(edge)
+                progressed = True
+            previous, current = current, nxt
+            if current == start:
+                loop.append(current)
+                break
+            if len(loop) > len(boundary) + 2:
+                break
+        if not progressed:
+            # 非流形/孤立边界：丢弃该起点，避免在无法闭合的边上死循环。
+            remaining.discard(start_edge)
+        if len(loop) >= 4 and loop[-1] == start and len(set(loop[:-1])) >= 3:
+            loops.append(loop[:-1])
+    if not loops:
+        return mesh
+    vertices = np.asarray(mesh.vertices, dtype=np.float64).tolist()
+    new_faces = [list(map(int, face)) for face in faces]
+    for loop in loops:
+        points = np.asarray([vertices[index] for index in loop], dtype=np.float64)
+        center = points.mean(axis=0)
+        center_index = len(vertices)
+        vertices.append(center.tolist())
+        for left, right in zip(loop, loop[1:] + loop[:1]):
+            new_faces.append([int(left), int(right), center_index])
+    repaired = trimesh.Trimesh(
+        vertices=np.asarray(vertices, dtype=np.float64),
+        faces=np.asarray(new_faces, dtype=np.int64),
+        process=False,
+    )
+    try:
+        repaired.fix_normals()
+    except Exception:  # noqa: BLE001 - keep geometric repair even if normals are unavailable
+        pass
+    return repaired
+
+
+def repair_mesh(mesh: trimesh.Trimesh) -> tuple[trimesh.Trimesh, dict]:
+    """TRI-07：只做可验证的轻量修复，并返回修复前后健康对比。"""
+    before_mesh = mesh.copy()
+    before = mesh_health(before_mesh)
+    repaired = mesh.copy()
+    actions: list[str] = []
+    try:
+        repaired.merge_vertices()
+        actions.append("merge_vertices")
+    except Exception:  # noqa: BLE001 - optional cleanup
+        pass
+    try:
+        repaired.remove_duplicate_faces()
+        actions.append("remove_duplicate_faces")
+    except Exception:  # noqa: BLE001 - optional cleanup
+        pass
+    try:
+        repaired.remove_degenerate_faces()
+        actions.append("remove_degenerate_faces")
+    except Exception:  # noqa: BLE001 - optional cleanup
+        pass
+    try:
+        repaired.remove_unreferenced_vertices()
+        actions.append("remove_unreferenced_vertices")
+    except Exception:  # noqa: BLE001 - optional cleanup
+        pass
+    try:
+        repaired.fill_holes()
+        actions.append("fill_holes")
+    except Exception:  # noqa: BLE001 - networkx may be absent
+        repaired = _fill_boundary_loops(repaired)
+        actions.append("fill_boundary_loops")
+    if not repaired.is_watertight:
+        repaired = _fill_boundary_loops(repaired)
+        if "fill_boundary_loops" not in actions:
+            actions.append("fill_boundary_loops")
+    try:
+        repaired.fix_normals()
+        actions.append("fix_normals")
+    except Exception:  # noqa: BLE001 - optional cleanup
+        pass
+    after = mesh_health(repaired)
+    return repaired, {
+        "actions": actions,
+        "before": before,
+        "after": after,
+        "changed": {
+            "vertices": int(len(repaired.vertices) - len(before_mesh.vertices)),
+            "faces": int(len(repaired.faces) - len(before_mesh.faces)),
+            "watertight": bool(after["ok"] and repaired.is_watertight),
+        },
+    }
+
+
+def print_check(
+    mesh: trimesh.Trimesh,
+    *,
+    bed_mm: tuple[float, float, float] = (220.0, 220.0, 250.0),
+    min_wall_mm: float = 0.8,
+) -> dict:
+    """TRI-07：3D 打印预检；壁厚是外廓下界提示，不冒充切片器的真实壁厚分析。"""
+    health = mesh_health(mesh)
+    extents = [float(v) for v in mesh.extents]
+    largest = max(extents) or 1.0
+    scale = min(1.0, min(bed_mm) / largest)
+    checks = [
+        {
+            "code": "WATERTIGHT",
+            "ok": bool(mesh.is_watertight),
+            "message": "网格封闭，可切片。" if mesh.is_watertight else "网格有孔洞，切片前应修复。",
+        },
+        {
+            "code": "POSITIVE_VOLUME",
+            "ok": bool(getattr(mesh, "is_volume", False)),
+            "message": "体积为正。" if getattr(mesh, "is_volume", False) else "体积非正或法线方向不一致。",
+        },
+        {
+            "code": "MIN_EXTENT",
+            "ok": min(extents) >= min_wall_mm,
+            "message": f"最小外廓 {min(extents):.3f} mm；小于 {min_wall_mm:.2f} mm 可能无法稳定打印。",
+        },
+        {
+            "code": "BED_FIT",
+            "ok": scale >= 1.0,
+            "message": (
+                f"原始尺寸 {extents[0]:.1f}×{extents[1]:.1f}×{extents[2]:.1f} mm，可放入 "
+                f"{bed_mm[0]:.0f}×{bed_mm[1]:.0f}×{bed_mm[2]:.0f} mm 热床。"
+                if scale >= 1.0
+                else f"超出热床，需按 {scale:.3f} 缩放后再切片。"
+            ),
+        },
+    ]
+    return {
+        "ok": all(item["ok"] for item in checks),
+        "checks": checks,
+        "health": health,
+        "dimensions_mm": [round(value, 3) for value in extents],
+        "suggested_scale": round(scale, 4),
+        "bed_mm": list(bed_mm),
+        "min_wall_mm": min_wall_mm,
+        "note": "壁厚为外廓下界提示；最终以切片器/打印机的实际路径为准。",
     }
 
 
@@ -239,6 +467,20 @@ def vertex_colors(mesh: trimesh.Trimesh) -> np.ndarray | None:
     return None
 
 
+def mesh_texture_status(mesh: trimesh.Trimesh) -> dict:
+    """TRI-03：明确 UV/贴图是否存在；没有就返回 false，不拿顶点色冒充贴图。"""
+    uv = getattr(getattr(mesh, "visual", None), "uv", None)
+    uv_present = uv is not None
+    material = getattr(getattr(mesh, "visual", None), "material", None)
+    image = getattr(material, "image", None) or getattr(material, "baseColorTexture", None)
+    material_kind = str(getattr(getattr(mesh, "visual", None), "kind", "none"))
+    return {
+        "uv_present": bool(uv_present),
+        "texture_present": image is not None,
+        "material_kind": material_kind,
+    }
+
+
 def mesh_payload(record: MeshRecord) -> dict:
     mesh = record.mesh
     positions = np.asarray(mesh.vertices, dtype=np.float32).reshape(-1).round(6)
@@ -250,7 +492,62 @@ def mesh_payload(record: MeshRecord) -> dict:
             "positions": positions.tolist(),
             "indices": indices.tolist(),
             "colors": colors.reshape(-1).round(4).tolist() if colors is not None else [],
+            "texture": mesh_texture_status(mesh),
             "health": mesh_health(mesh),
+        }
+    )
+    return payload
+
+
+def _simplify_for_preview(mesh: trimesh.Trimesh, ratio: float = 0.5, max_faces: int = MAX_PREVIEW_FACES) -> tuple[trimesh.Trimesh, str]:
+    """Return a smaller mesh and the method actually used (never pretends full geometry)."""
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    if len(faces) <= 1:
+        return mesh, "none"
+    target = max(1, min(int(len(faces) * ratio), max_faces))
+    if target >= len(faces):
+        return mesh, "none"
+    try:
+        simplified = mesh.simplify_quadric_decimation(face_count=target)
+        if simplified is not None and len(simplified.faces) > 0:
+            return simplified, "quadric"
+    except Exception:  # noqa: BLE001 - optional open3d/quadric backend
+        pass
+    # Dependency-free fallback: keep every other triangle, then reindex vertices.
+    subset = trimesh.Trimesh(
+        vertices=np.asarray(mesh.vertices, dtype=np.float64).copy(),
+        faces=faces[: target * 2 : 2][:target],
+        process=False,
+    )
+    subset.remove_unreferenced_vertices()
+    return subset, "face-subsample"
+
+
+def mesh_preview_payload(record: MeshRecord, ratio: float = 0.5) -> dict:
+    """TRI-02: JSON preview is capped at 50% / 20k faces, with explicit LOD metadata."""
+    full = record.mesh
+    preview, method = _simplify_for_preview(full, ratio=ratio)
+    positions = np.asarray(preview.vertices, dtype=np.float32).reshape(-1).round(6)
+    indices = np.asarray(preview.faces, dtype=np.int64).reshape(-1).astype(np.uint32)
+    colors = vertex_colors(preview)
+    payload = record.as_dict()
+    payload.update(
+        {
+            "positions": positions.tolist(),
+            "indices": indices.tolist(),
+            "colors": colors.reshape(-1).round(4).tolist() if colors is not None else [],
+            "texture": mesh_texture_status(preview),
+            "health": mesh_health(preview),
+            "lod": {
+                "method": method,
+                "requested_ratio": ratio,
+                "source_vertices": int(len(full.vertices)),
+                "source_faces": int(len(full.faces)),
+                "preview_vertices": int(len(preview.vertices)),
+                "preview_faces": int(len(preview.faces)),
+                "max_faces": MAX_PREVIEW_FACES,
+                "full_geometry_available": record.path is not None,
+            },
         }
     )
     return payload
@@ -315,13 +612,23 @@ def export_glb(record: MeshRecord) -> bytes:
     if len(mesh.vertices) == 0 or len(mesh.faces) == 0:
         raise MeshExportError("EMPTY_MESH", "网格为空，无法导出 GLB。")
 
+    texture = mesh_texture_status(mesh)
     colors = vertex_colors(mesh)
-    geometry = trimesh.Trimesh(
-        vertices=np.asarray(mesh.vertices, dtype=np.float64),
-        faces=np.asarray(mesh.faces, dtype=np.int64),
-        vertex_colors=(colors * 255.0).astype(np.uint8) if colors is not None else None,
-        process=False,
-    )
+    if texture["texture_present"] and texture["uv_present"]:
+        # 保留 UV + material，让 GLB 真正携带贴图；不把贴图降级成顶点色。
+        geometry = trimesh.Trimesh(
+            vertices=np.asarray(mesh.vertices, dtype=np.float64),
+            faces=np.asarray(mesh.faces, dtype=np.int64),
+            visual=mesh.visual,
+            process=False,
+        )
+    else:
+        geometry = trimesh.Trimesh(
+            vertices=np.asarray(mesh.vertices, dtype=np.float64),
+            faces=np.asarray(mesh.faces, dtype=np.int64),
+            vertex_colors=(colors * 255.0).astype(np.uint8) if colors is not None else None,
+            process=False,
+        )
     scene = trimesh.Scene()
     scene.add_geometry(geometry, node_name=record.node_name, geom_name=record.node_name)
 
@@ -372,6 +679,8 @@ def inspect_glb(data: bytes) -> dict:
         "has_bin_chunk": bin_chunk is not None,
         "mesh_count": len(document.get("meshes", [])),
         "accessor_count": len(document.get("accessors", [])),
+        "image_count": len(document.get("images", [])),
+        "texture_count": len(document.get("textures", [])),
     }
 
 
