@@ -213,6 +213,7 @@ fn updates_dir(version: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+#[cfg(test)]
 fn sha256_hex(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
