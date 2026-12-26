@@ -63,6 +63,27 @@ Var TOOLSDIR
 Var DATADIR
 Var KEEP_DATA
 
+; FAM-08：把安装结果写回更新助手；没有结果文件视为失败并回滚。
+Function WriteUpdateResult
+  Pop $1
+  ReadEnvStr $0 "FAMILY_UPDATE_RESULT"
+  StrCmp $0 "" done
+  FileOpen $9 "$0" w
+  StrCmp $1 "1" success
+  FileWrite $9 '{"success":false,"exit_code":1,"version":"${APP_VERSION}"}'
+  Goto close
+  success:
+  FileWrite $9 '{"success":true,"exit_code":0,"version":"${APP_VERSION}"}'
+  close:
+  FileClose $9
+  done:
+FunctionEnd
+
+Function .onInstFailed
+  Push "0"
+  Call WriteUpdateResult
+FunctionEnd
+
 ; ---------- CLI 全局命令：把 $INSTDIR 精确追加到当前用户 PATH（幂等）----------
 ; 用 ";...;" 包裹后做整段匹配，避免 C:\Foo 命中 C:\FooBar。
 Function AddToUserPath
@@ -266,6 +287,8 @@ Section "${APP_DISPLAY_NAME}" SEC_APP
   ${If} $0 != ""
     DetailPrint "更新安装完成，正在重新启动 ${APP_NAME}…"
     Exec '"$INSTDIR\${APP_EXE}"'
+    Push "1"
+    Call WriteUpdateResult
   ${EndIf}
   RMDir /r "$TOOLSDIR"
 SectionEnd
