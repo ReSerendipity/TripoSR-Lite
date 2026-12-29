@@ -3,6 +3,7 @@
 [![CI](https://github.com/ReSerendipity/TripoSR-Lite/actions/workflows/ci.yml/badge.svg)](https://github.com/ReSerendipity/TripoSR-Lite/actions/workflows/ci.yml) · [![License](https://img.shields.io/github/license/ReSerendipity/TripoSR-Lite)](LICENSE)
 
 > 治理规范：[ReSerendipity/.github/governance](https://github.com/ReSerendipity/.github/tree/main/governance)
+> 公开契约：[docs/agent-contract.md](docs/agent-contract.md)
 
 本地单图生成 3D 网格的工作台：导入一张 PNG/JPEG，按需加载 [TripoSR](https://github.com/VAST-AI-Research/TripoSR)，在 Three.js 里预览，导出 OBJ / GLB。默认只监听 `127.0.0.1`，不上传图片、不调用云端 API。
 
