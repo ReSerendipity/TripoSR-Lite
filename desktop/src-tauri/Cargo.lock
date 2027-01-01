@@ -1033,6 +1033,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "family-core"
+version = "0.1.0"
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4517,6 +4521,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "family-core",
  "hex",
  "log",
  "reqwest 0.12.28",

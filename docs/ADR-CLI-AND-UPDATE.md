@@ -110,7 +110,7 @@ S3 其余实现：新增端口文件（写侧在 `desktop_launch.py`，读侧在
 
 **实现与验收（2026-11-26/27）**：
 
-- `desktop/src-tauri/src/updater.rs` 从零实现：GitHub latest Release → 只认精确 Setup 名 + 所有 `TripoSR-Lite-Data.7z.*` + `SHA256SUMS`（增量 zip 被忽略）→ 流式下载并边下边算 SHA256 → 校验 → emit `update-installing` → `/S /RELAUNCH` 独立进程组启动安装器 → `std::process::exit(0)` 有序退出。版本比较按点分段补零；`TRIPOSR_UPDATE_REPO` / `TRIPOSR_UPDATES_DIR` 可覆盖。
+- `desktop/src-tauri/src/updater.rs` 从零实现：GitHub latest Release → 只认精确 Setup 名 + 所有 `TripoSR-Lite-Data.7z.*` + `SHA256SUMS` + `SHA256SUMS.sig`（增量 zip 被忽略）→ 流式下载并边下边算 SHA256 → 先用内置 Ed25519 公钥验签清单、再校验各文件 SHA256 → emit `update-installing` → 更新助手备份 `app/`、启动 `/S /RELAUNCH` 安装器、等待结果并健康检查，失败回滚 → `std::process::exit(0)` 有序退出。版本比较按点分段补零；`TRIPOSR_UPDATE_REPO` / `TRIPOSR_UPDATES_DIR` 可覆盖。
 - 仓库 slug 默认 `ReSerendipity/TripoSR-Lite`（依据安装包 Publisher 与同家族命名；本仓 `git remote` 为空）。**发布前需用户确认真实 slug**——这是 Release 可达性的待确认项，不影响代码实现与静态验收。
 - `assets/port_relaunch.py` 无法直接移植：它前置断言 `updater.rs` 已存在且含旧提示文案，而本仓是零路线。改为按其契约手工做三处成对修改（Rust 传 `/RELAUNCH` ↔ NSIS `${StrStr} $CMDLINE` + `Exec` ↔ 前端 `update-installing` 监听），并由 `tests/test_update_contract.py` 钉住。
 - **L1 静态契约**：6 项 Python 测试全过；Rust 新增 5 项单测（版本比较、参数、资产解析正/反例、SHA256 校验），`cargo test` 22 passed、`cargo clippy -- -D warnings` 零告警。

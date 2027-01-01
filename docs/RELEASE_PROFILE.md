@@ -80,9 +80,10 @@
 | `TripoSR-Lite-Setup-v<version>.exe` | NSIS 当前用户引导安装器（内嵌壳与 7za，约 3MB；数据卷另发） |
 | `TripoSR-Lite-Data.7z.001..NNN` | 数据卷（`app/` 全量，单卷 ≤1900MB） |
 | `SHA256SUMS` | 覆盖 Setup 与全部分卷（LF 行尾，支持 Git Bash `sha256sum -c`） |
+| `SHA256SUMS.sig` | SSH Ed25519 分离签名；更新器内置 `family-release-2026` 公钥，缺少或验签失败即拒绝安装 |
 | `upload-list.json` | 待上传清单（文件名/字节/SHA256） |
 
-构建根：`D:/R5Build/TripoSR-Lite/`（`cargo-target`、`tmp`、`runtime`、`staging`、`dist`、`smoke`、`logs` 全在 D 盘；C 盘只落地最终 `%LOCALAPPDATA%` 安装态）。
+构建根：默认 `<仓库根>/build/`，可用 `-BuildRoot` 覆盖；`cargo-target`、`tmp`、`runtime`、`staging`、`dist`、`smoke`、`logs` 均位于该目录。最终安装态仍写入 `%LOCALAPPDATA%`。
 
 ## 6. CLI 与更新路线契约（2026-11 新增）
 
@@ -92,7 +93,9 @@
 | CLI 入口 | `<inst>\app\app\integrated_app\cli.py`，由 `%APPROOT%\runtime\python.exe` 启动；Result 信封 / 语义退出码 0-3 / `--json` 任意位置 |
 | CLI 产物 | `results/cli/<job_id>/{mesh.obj,mesh.glb,summary.json}`；`TRIPOSR_CLI_RESULTS_DIR` 可覆盖 |
 | 端口文件 | 壳启动脚本写 `%LOCALAPPDATA%\TripoSR-Lite\.server_port`（纯数字，不入库）；CLI 服务发现 `--server` > `TRIPOSR_CLI_SERVER` > 端口文件，2s 探测，失败回落直调 |
-| 更新资产 | 只有一条完整包路线：Setup + 数据分卷 + `SHA256SUMS`，不再有代码增量 zip；Release 资产默认不动 |
+| 更新资产 | 只有一条完整包路线：Setup + 数据分卷 + `SHA256SUMS` + `SHA256SUMS.sig`，不再有代码增量 zip；Release 资产默认不动 |
+| 更新信任根 | 内置 SSH Ed25519 公钥 `family-release-2026`；`SHA256SUMS.sig` 先验签，再校验各文件 SHA256；签名缺失/失败即拒绝 |
+| 失败回滚 | 更新助手备份 `app/`，等待安装器写 `FAMILY_UPDATE_RESULT`，轮询 `/api/health`；失败复制回 `app/` 并重启旧 exe |
 | 自更新第 7 步 | 更新器以 `/S /RELAUNCH` 启动安装器；NSIS 安装段末尾 `${StrStr} $CMDLINE` 命中后 `Exec` 主程序；Rust 侧 `installer_args()` 必须同时含 `/S` 与 `/RELAUNCH`，前端监听 `update-installing` |
 | 更新源 | 默认 `ReSerendipity/TripoSR-Lite`，`TRIPOSR_UPDATE_REPO` 可覆盖；发布前确认真实 slug |
 | 验收 | `pytest` + `ruff` + `mypy(app/integrated_app)` + `cargo test` + `cargo clippy -D warnings`；`.github/workflows/verify-relaunch.yml` 为端到端人工触发验收 |

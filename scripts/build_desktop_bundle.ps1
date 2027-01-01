@@ -1,10 +1,10 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
   TripoSR-Lite 桌面版完整构建：runtime → cargo 门禁 → staging → 冒烟 → 数据分卷 → NSIS → SHA256 → 安装/卸载验收。
 
 .DESCRIPTION
-  所有 target/staging/分卷/临时解包落 D 盘构建根（默认 D:\R5Build\TripoSR-Lite）：
+  所有 target/staging/分卷/临时解包落构建根（默认 <仓库根>\build，可用 -BuildRoot 覆盖）：
     cargo-target\   CARGO_TARGET_DIR
     tmp\            TEMP/TMP
     runtime\        应用 runtime + 外部推理 runtime
@@ -23,7 +23,7 @@
 param(
     [string]$Version = '',
     [string]$Root = '',
-    [string]$BuildRoot = 'D:\R5Build\TripoSR-Lite',
+    [string]$BuildRoot = '',
     [string]$AppBasePython = '',
     [string]$AppVenvDir = '',
     [string]$ExtBasePython = '',
@@ -170,6 +170,9 @@ foreach ($p in @($AppBasePython, $ExtBasePython)) {
     if (-not (Test-Path -LiteralPath (Join-Path $p 'python.exe'))) { throw "base Python 缺少 python.exe：$p" }
 }
 
+if (-not $Version -and (Test-Path -LiteralPath (Join-Path $Root 'version.json'))) {
+    $Version = (Get-Content -LiteralPath (Join-Path $Root 'version.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
+}
 if (-not $Version) {
     $match = [regex]::Match((Get-Content -LiteralPath (Join-Path $Root 'triposr_lite\settings.py') -Raw -Encoding UTF8), '(?m)^VERSION\s*=\s*"([^"]+)"')
     if (-not $match.Success) { throw '无法从 triposr_lite/settings.py 解析版本号' }
@@ -177,8 +180,8 @@ if (-not $Version) {
 }
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "版本号必须是三段数字：$Version" }
 
+if (-not $BuildRoot) { $BuildRoot = Join-Path $Root 'build' }
 $BuildRoot = [System.IO.Path]::GetFullPath($BuildRoot)
-if ($BuildRoot -notmatch '^(D:\\|D:/)') { throw "构建根必须在 D 盘（当前 $BuildRoot）" }
 $targetDir = Join-Path $BuildRoot 'cargo-target'
 $tempDir = Join-Path $BuildRoot 'tmp'
 $runtimeRoot = Join-Path $BuildRoot 'runtime'

@@ -11,6 +11,12 @@
   </script>
 </head>
 <body>
+<div id="licenseBanner" style="display:none;padding:10px 16px;background:#3a2a12;color:#ffd48a;font:13px/1.5 system-ui,sans-serif;border-bottom:1px solid #6b5322">
+  <strong>许可已更新。</strong>
+  <span id="licenseText"></span>
+  <a href="/license" target="_blank" style="color:#ffe3b0">查看许可</a>
+  <button id="licenseAccept" type="button" style="margin-left:12px">接受</button>
+</div>
 <div class="app">
   <header class="topbar">
     <div class="brand">
@@ -97,8 +103,18 @@
               <dt>权重目录</dt><dd id="metaDir">—</dd>
             </dl>
             <div class="verification">
-              当前验证状态：<b id="metaVerification">CODE_READY_MODEL_UNTESTED</b><br>
-              真实 TripoSR 推理未执行（未下载权重）。本页面展示的网格若标记 DEMO，即为程序生成的占位网格，不是推理结果。
+              <div class="verification-title">验证状态说明（两者不是同一件事）</div>
+              <div class="verification-grid">
+                <div class="verification-item">
+                  <code>MODEL_TESTED</code>
+                  <p>已用真实权重在本机跑通推理；只代表所标注的分辨率、步数与样本范围，不代表所有输入都稳定。</p>
+                </div>
+                <div class="verification-item">
+                  <code>CODE_READY_MODEL_UNTESTED</code>
+                  <p>代码、接口与 UI 已就绪，但本机没有用真实权重验证；不能把 DEMO 网格当作推理结果。</p>
+                </div>
+              </div>
+              <p class="verification-current">当前：<b id="metaVerification">CODE_READY_MODEL_UNTESTED</b></p>
             </div>
           </div>
         </details>
@@ -132,6 +148,23 @@
 
   <div class="toast" id="toast"></div>
 </div>
+<script>
+(async () => {
+  try {
+    const r = await fetch('/api/license/status');
+    const s = await r.json();
+    if (!s.available || !s.needs_acceptance) return;
+    const b = document.getElementById('licenseBanner');
+    document.getElementById('licenseText').textContent =
+      `许可版本 ${s.product.license_version} / EULA ${s.product.eula_version} 需要重新确认。`;
+    b.style.display = 'block';
+    document.getElementById('licenseAccept').onclick = async () => {
+      const a = await fetch('/api/license/accept', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+      if (a.ok) b.style.display = 'none';
+    };
+  } catch (e) { /* 许可接口不可用时不阻断主流程 */ }
+})();
+</script>
 <script type="module" src="/assets/app.js"></script>
 </body>
 </html>
