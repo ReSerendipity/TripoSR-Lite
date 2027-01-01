@@ -5,6 +5,8 @@ NSIS 段以静态契约钉住，编译由 makensis 命令单独验收。
 """
 from __future__ import annotations
 
+import os
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -12,7 +14,9 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 NSI = ROOT / "scripts" / "installer" / "setup.nsi"
 CMD = ROOT / "scripts" / "installer" / "triposr.cmd"
-INSTDIR = r"C:\Users\Doro\AppData\Local\Programs\TripoSR-Lite"
+# 合成夹具：按本机环境动态拼出同形态安装目录，源码不写死机器路径。
+_INSTDIR_ROOT = os.environ.get("LOCALAPPDATA", tempfile.gettempdir()).rstrip("\\")
+INSTDIR = _INSTDIR_ROOT + r"\Programs\TripoSR-Lite"
 
 
 def add_to_user_path(path: str, instdir: str = INSTDIR) -> str:

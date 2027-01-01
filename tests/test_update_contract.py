@@ -1,6 +1,7 @@
 """U 阶段静态契约：Rust 传参 ↔ NSIS 检测 ↔ 前端监听 ↔ CI 端到端 三/四处成对存在。"""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -68,7 +69,8 @@ def test_ci_end_to_end_workflow_covers_seven_steps() -> None:
     assert "Assert app auto-relaunched" in text
     assert "$appPid" in text and "$pid =" not in text  # $pid 只读，不能赋值
     assert "--repo \"${{ github.repository }}\"" in text
-    assert "actions/checkout@v4" in text
+    # checkout 允许 tag 或 SHA pin（供应链加固后 workflow 使用 40 位 SHA）
+    assert re.search(r"actions/checkout@(v4|[0-9a-f]{40})", text)
     assert "TripoSR-Lite-Data.7z.*" in text  # 完整包 = Setup + 数据分卷
 
 
