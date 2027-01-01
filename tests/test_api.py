@@ -121,6 +121,12 @@ def test_glb_export_header(client):
     assert glb.headers["x-triposr-mesh-warnings"] == "UV_MISSING"
     assert glb.headers["x-triposr-mesh-health"].encode("ascii")
     assert glb.headers["x-triposr-mesh-warnings"].encode("ascii")
+    assert glb.headers["accept-ranges"] == "bytes"
+    etag = glb.headers["etag"]
+    assert client.get(f"/api/jobs/{job['id']}/export?format=glb", headers={"If-None-Match": etag}).status_code == 304
+    partial = client.get(f"/api/jobs/{job['id']}/export?format=glb", headers={"Range": "bytes=0-3"})
+    assert partial.status_code == 206
+    assert partial.content == b"glTF"
 
 
 def test_invalid_export_format_is_rejected(client):
@@ -174,3 +180,15 @@ def test_export_urls_in_job_payload_match_routes(client):
     assert job["mesh_url"] == f"/api/jobs/{job['id']}/mesh"
     assert job["export"]["obj"] == f"/api/jobs/{job['id']}/export?format=obj"
     assert job["export"]["glb"] == f"/api/jobs/{job['id']}/export?format=glb"
+
+def test_local_security_baseline(client):
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    health = client.get("/healthz")
+    assert health.status_code == 200
+    assert health.json()["service"] == "TripoSR-Lite"
+    blocked = client.post("/api/__security_probe", headers={"Origin": "http://evil.example"})
+    assert blocked.status_code == 403
+    assert blocked.json()["detail"]["code"] == "CROSS_ORIGIN_BLOCKED"

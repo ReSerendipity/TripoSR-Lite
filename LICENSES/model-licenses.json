@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "matrix_version": "2026-12-05.1",
+  "product": {
+    "id": "triposr-lite",
+    "name": "TripoSR-Lite",
+    "license_version": "1.0.0",
+    "eula_version": "1.0.0",
+    "components": [
+      {
+        "name": "项目代码",
+        "license": "Apache-2.0",
+        "commercial": true,
+        "source": "仓库 LICENSE",
+        "status": "verified"
+      },
+      {
+        "name": "TripoSR",
+        "license": "MIT",
+        "commercial": true,
+        "source": "stabilityai/TripoSR LICENSE",
+        "status": "verified"
+      }
+    ]
+  }
+}

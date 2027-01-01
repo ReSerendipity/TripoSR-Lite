@@ -62,6 +62,6 @@ def png() -> bytes:
 @pytest.fixture
 def client(tmp_path) -> TestClient:
     adapter = TripoSRAdapter(weights_dir=tmp_path / "models" / "triposr")
-    app = create_app(adapter=adapter, timeout_s=10)
+    app = create_app(adapter=adapter, timeout_s=10, store_root=tmp_path / "results" / "meshes")
     with TestClient(app) as test_client:
         yield test_client

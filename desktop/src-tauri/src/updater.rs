@@ -22,7 +22,28 @@ const DEFAULT_REPO: &str = "ReSerendipity/TripoSR-Lite";
 const SETUP_PREFIX: &str = "TripoSR-Lite-Setup-v";
 const DATA_PREFIX: &str = "TripoSR-Lite-Data.7z.";
 const SUMS_NAME: &str = "SHA256SUMS";
-const API_TEMPLATE: &str = "https://api.github.com/repos/{repo}/releases/latest";
+const SUMS_SIG_NAME: &str = "SHA256SUMS.sig";
+
+/// FAM-12：更新 API 源可配置，只接受 https 或本机回环。
+fn family_normalize_base(raw: &str) -> Option<String> {
+    family_core::updater::normalize_api_base(raw)
+}
+
+fn family_api_base() -> String {
+    std::env::var("FAMILY_UPDATE_API_BASE")
+        .ok()
+        .and_then(|raw| family_normalize_base(&raw))
+        .unwrap_or_else(|| "https://api.github.com".to_string())
+}
+
+fn latest_release_url() -> String {
+    format!("{}/repos/{}/releases/latest", family_api_base(), repo_slug())
+}
+
+/// FAM-07：发布信任根（SSH Ed25519，Windows 自带 ssh-keygen 可验签）。
+const RELEASE_SIGNER_ID: &str = "family-release-2026";
+const RELEASE_ALLOWED_SIGNER: &str =
+    "family-release-2026 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMGlF9rRXZkJ8wXwa/cRV/5xYMHZAKx7f1EV0R/OLacl family-release-2026";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateAsset {
@@ -95,10 +116,11 @@ fn resolve_assets(release: GhRelease) -> Result<UpdateInfo> {
         let is_setup = asset.name == wanted_setup;
         let is_data = asset.name.starts_with(DATA_PREFIX);
         let is_sums = asset.name == SUMS_NAME;
+        let is_sig = asset.name == SUMS_SIG_NAME;
         if is_setup {
             setup_count += 1;
         }
-        if is_setup || is_data || is_sums {
+        if is_setup || is_data || is_sums || is_sig {
             assets.push(UpdateAsset {
                 name: asset.name.clone(),
                 url: asset.browser_download_url.clone(),
@@ -114,6 +136,9 @@ fn resolve_assets(release: GhRelease) -> Result<UpdateInfo> {
     }
     if !assets.iter().any(|a| a.name == SUMS_NAME) {
         return Err(anyhow!("Release 缺少 {SUMS_NAME}，无法校验完整性"));
+    }
+    if !assets.iter().any(|a| a.name == SUMS_SIG_NAME) {
+        return Err(anyhow!("Release 缺少 {SUMS_SIG_NAME}，拒绝未签名的更新"));
     }
     Ok(UpdateInfo {
         version,
@@ -132,7 +157,7 @@ fn client(timeout: Duration) -> Result<reqwest::blocking::Client> {
 
 /// 第一步：自动检测的底层调用。返回 None 表示已是最新版。
 pub fn check_update() -> std::result::Result<Option<UpdateInfo>, String> {
-    let url = API_TEMPLATE.replace("{repo}", &repo_slug());
+    let url = latest_release_url();
     let release = client(Duration::from_secs(15))
         .and_then(|c| c.get(&url).send().context("检查更新请求失败"))
         .and_then(|r| r.error_for_status().context("GitHub Release 返回错误状态"))
@@ -144,6 +169,34 @@ pub fn check_update() -> std::result::Result<Option<UpdateInfo>, String> {
         Ok(Some(info))
     } else {
         Ok(None)
+    }
+}
+
+/// FAM-13：启动静默检查；`FAMILY_AUTO_CHECK_UPDATE=0/false/off/no` 可关。
+fn auto_check_enabled() -> bool {
+    !matches!(
+        std::env::var("FAMILY_AUTO_CHECK_UPDATE")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "0" | "false" | "off" | "no"
+    )
+}
+
+/// 启动时调用：失败只记日志，不打断主流程。
+pub fn auto_check(app: AppHandle) {
+    if !auto_check_enabled() {
+        log::info!("自动检查更新已关闭（FAMILY_AUTO_CHECK_UPDATE）");
+        return;
+    }
+    match check_update() {
+        Ok(Some(info)) => {
+            log::info!("发现新版本 v{}", info.version);
+            let _ = app.emit("update-available", &info);
+        }
+        Ok(None) => log::info!("启动自动检查：已是最新版本"),
+        Err(error) => log::warn!("启动自动检查失败（静默）: {error}"),
     }
 }
 
@@ -160,8 +213,23 @@ fn updates_dir(version: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+#[cfg(test)]
 fn sha256_hex(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
+}
+
+fn sha256_path(path: &Path) -> Result<String> {
+    let mut file = File::open(path).with_context(|| format!("读取 {} 失败", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
 }
 
 fn download_asset(
@@ -172,34 +240,96 @@ fn download_asset(
     index: usize,
     total: usize,
 ) -> Result<String> {
-    let mut response = http
-        .get(&asset.url)
+    let path = dir.join(&asset.name);
+    let mut part_name = path.as_os_str().to_os_string();
+    part_name.push(".part");
+    let part = PathBuf::from(part_name);
+    let existing = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
+    let can_resume = existing > 0 && (asset.size == 0 || existing < asset.size);
+    let mut request = http.get(&asset.url);
+    if can_resume {
+        request = request.header(reqwest::header::RANGE, format!("bytes={existing}-"));
+    }
+    let mut response = request
         .send()
         .with_context(|| format!("下载 {} 失败", asset.name))?
         .error_for_status()
         .with_context(|| format!("下载 {} 返回错误状态", asset.name))?;
-    let path = dir.join(&asset.name);
-    let mut file = File::create(&path).with_context(|| format!("创建 {} 失败", asset.name))?;
-    let mut hasher = Sha256::new();
+    let resuming = can_resume && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+    if can_resume && !resuming {
+        let _ = std::fs::remove_file(&part);
+    }
+    let mut file = if resuming {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&part)
+            .with_context(|| format!("打开续传文件 {} 失败", asset.name))?
+    } else {
+        File::create(&part).with_context(|| format!("创建 {} 失败", asset.name))?
+    };
+    let mut written = if resuming { existing } else { 0 };
     let mut buffer = [0u8; 64 * 1024];
     loop {
         let read = response.read(&mut buffer)?;
         if read == 0 {
             break;
         }
-        hasher.update(&buffer[..read]);
         file.write_all(&buffer[..read])?;
+        written += read as u64;
     }
     file.flush()?;
+    file.sync_all()?;
+    drop(file);
+    if asset.size > 0 && written != asset.size {
+        let _ = std::fs::remove_file(&part);
+        return Err(anyhow!(
+            "{} 大小不符：期望 {} 字节，实际 {} 字节",
+            asset.name,
+            asset.size,
+            written
+        ));
+    }
+    if path.exists() {
+        let _ = std::fs::remove_file(&path);
+    }
+    std::fs::rename(&part, &path).with_context(|| format!("保存 {} 失败", asset.name))?;
     let _ = app.emit(
         "update-progress",
         serde_json::json!({"ratio": (index + 1) as f64 / total as f64, "file": asset.name}),
     );
-    let digest = hasher.finalize();
-    Ok(sha256_hex(&digest))
+    sha256_path(&path)
+}
+
+fn verify_sums_signature(dir: &Path) -> Result<()> {
+    let allowed = dir.join("allowed_signers");
+    std::fs::write(&allowed, format!("{RELEASE_ALLOWED_SIGNER}\n"))
+        .context("写入更新信任根失败")?;
+    let sums = File::open(dir.join(SUMS_NAME)).context("打开 SHA256SUMS 失败")?;
+    let sig = dir.join(SUMS_SIG_NAME);
+    let output = std::process::Command::new("ssh-keygen.exe")
+        .args(["-Y", "verify", "-f"])
+        .arg(&allowed)
+        .args(["-I", RELEASE_SIGNER_ID, "-n", "family-release", "-s"])
+        .arg(&sig)
+        .arg("-")
+        .stdin(std::process::Stdio::from(sums))
+        .output()
+        .context("启动签名校验失败")?;
+    if !output.status.success() {
+        return Err(anyhow!(
+            "更新签名校验失败，拒绝安装: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(())
 }
 
 fn verify_checksums(dir: &Path, hashes: &HashMap<String, String>) -> Result<()> {
+    verify_sums_signature(dir)?;
+    verify_checksums_file(dir, hashes)
+}
+
+fn verify_checksums_file(dir: &Path, hashes: &HashMap<String, String>) -> Result<()> {
     let text = std::fs::read_to_string(dir.join(SUMS_NAME)).context("读取 SHA256SUMS 失败")?;
     let mut checked = 0usize;
     for line in text.lines() {
@@ -229,33 +359,118 @@ fn verify_checksums(dir: &Path, hashes: &HashMap<String, String>) -> Result<()> 
 }
 
 /// 传给安装器的参数：`/S` 静默 + `/RELAUNCH` 装完自动拉起主程序。
+#[cfg(test)]
 fn installer_args() -> Vec<&'static str> {
     vec!["/S", "/RELAUNCH"]
 }
 
+const UPDATE_HELPER: &str = r#"
+$ErrorActionPreference='Stop'
+$installer=$env:FAMILY_INSTALLER
+$appDir=$env:FAMILY_APP_DIR
+$result=$env:FAMILY_UPDATE_RESULT
+$exe=$env:FAMILY_APP_EXE
+$health=$env:FAMILY_HEALTH_URL
+$stamp=Get-Date -Format 'yyyyMMdd-HHmmss'
+$backup=Join-Path $env:LOCALAPPDATA "TripoSR-Lite\updates\backup-$stamp"
+New-Item -ItemType Directory -Path $backup -Force | Out-Null
+if (Test-Path (Join-Path $appDir 'app')) {
+  Copy-Item (Join-Path $appDir 'app') (Join-Path $backup 'app') -Recurse -Force
+}
+if (Test-Path $result) { Remove-Item $result -Force }
+$ok=$false
+try {
+  $p=Start-Process -FilePath $installer -ArgumentList '/S','/RELAUNCH' -PassThru -Wait
+  if (Test-Path $result) {
+    try { $j=Get-Content -LiteralPath $result -Raw | ConvertFrom-Json; $ok=[bool]$j.success } catch { $ok=$false }
+  }
+} catch { $ok=$false }
+$healthy=$false
+if ($ok) {
+  for ($i=0; $i -lt 30; $i++) {
+    try {
+      $r=Invoke-WebRequest -UseBasicParsing -Uri $health -TimeoutSec 2
+      if ($r.StatusCode -eq 200) { $healthy=$true; break }
+    } catch {}
+    Start-Sleep -Seconds 1
+  }
+}
+if (-not ($ok -and $healthy)) {
+  if (Test-Path (Join-Path $backup 'app')) {
+    if (Test-Path (Join-Path $appDir 'app')) { Remove-Item (Join-Path $appDir 'app') -Recurse -Force }
+    Copy-Item (Join-Path $backup 'app') (Join-Path $appDir 'app') -Recurse -Force
+  }
+  if (Test-Path $exe) { Start-Process -FilePath $exe | Out-Null }
+  exit 1
+}
+exit 0
+"#;
+
+fn write_update_helper() -> Result<PathBuf> {
+    let dir = std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join("TripoSR-Lite")
+        .join("updates");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("family_update.ps1");
+    std::fs::write(&path, UPDATE_HELPER)?;
+    Ok(path)
+}
+
+/// FAM-13：安装前磁盘预检。Windows 直接问 kernel32，避免 PowerShell 启动开销。
 #[cfg(windows)]
-fn launch_installer(exe: &Path) -> Result<()> {
-    use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args(installer_args())
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-    cmd.spawn().context("启动静默安装器失败")?;
-    Ok(())
+fn available_disk_bytes(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(
+            lpDirectoryName: *const u16,
+            lpFreeBytesAvailableToCaller: *mut u64,
+            lpTotalNumberOfBytes: *mut u64,
+            lpTotalNumberOfFreeBytes: *mut u64,
+        ) -> i32;
+    }
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let mut free = 0u64;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(free)
 }
 
 #[cfg(not(windows))]
-fn launch_installer(exe: &Path) -> Result<()> {
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args(installer_args());
-    cmd.spawn().context("启动安装器失败")?;
+fn available_disk_bytes(_path: &Path) -> Option<u64> {
+    None
+}
+
+fn ensure_disk_space(path: &Path, required: u64) -> Result<()> {
+    let margin = 256 * 1024 * 1024;
+    let need = required.saturating_add(margin);
+    if let Some(free) = available_disk_bytes(path) {
+        if free < need {
+            return Err(anyhow!(
+                "磁盘空间不足：更新需要约 {:.1} MiB（含预留），{} 当前可用 {:.1} MiB",
+                need as f64 / 1_048_576.0,
+                path.display(),
+                free as f64 / 1_048_576.0
+            ));
+        }
+    }
     Ok(())
 }
 
-/// 第四~七步：下载 + 校验 → 发事件 → 有序退出 → 安装器接手重启。
+/// 第四~七步：下载 + 校验 → 发事件 → 交由更新助手等待安装结果/健康检查/回滚。
 pub fn install_update(app: AppHandle, info: UpdateInfo) -> std::result::Result<(), String> {
     let dir = updates_dir(&info.version).map_err(|e| e.to_string())?;
+    let required: u64 = info.assets.iter().map(|asset| asset.size).sum();
+    ensure_disk_space(&dir, required).map_err(|e| e.to_string())?;
     let http = client(Duration::from_secs(1800)).map_err(|e| e.to_string())?;
     let total = info.assets.len();
     let mut hashes = HashMap::new();
@@ -264,13 +479,42 @@ pub fn install_update(app: AppHandle, info: UpdateInfo) -> std::result::Result<(
         hashes.insert(asset.name.clone(), hash);
     }
     verify_checksums(&dir, &hashes).map_err(|e| e.to_string())?;
+    let helper = write_update_helper().map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map_err(|e| format!("无法定位当前程序：{e}"))?;
+    let app_dir = exe
+        .parent()
+        .ok_or_else(|| "无法定位安装目录".to_string())?
+        .to_path_buf();
+    let result_file = helper
+        .parent()
+        .unwrap_or(&app_dir)
+        .join(format!("installer-result-{}.json", info.version));
     let _ = app.emit(
         "update-installing",
-        serde_json::json!({"message": "应用即将关闭，安装程序将自动完成更新并重新启动。"}),
+        serde_json::json!({"message": "应用即将关闭，更新助手将校验安装结果并在失败时自动回滚。"}),
     );
     let setup = dir.join(setup_name(&info.version));
-    launch_installer(&setup).map_err(|e| e.to_string())?;
-    // 事件已发出、安装器已独立存活；将死的应用无法完成第 7 步，交给安装器。
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.arg("-NoProfile")
+        .arg("-NonInteractive")
+        .arg("-ExecutionPolicy")
+        .arg("Bypass")
+        .arg("-File")
+        .arg(&helper)
+        .env("FAMILY_INSTALLER", &setup)
+        .env("FAMILY_APP_DIR", &app_dir)
+        .env("FAMILY_UPDATE_RESULT", &result_file)
+        .env("FAMILY_APP_EXE", &exe)
+        .env("FAMILY_HEALTH_URL", "http://127.0.0.1:7861/api/health");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    cmd.spawn().map_err(|e| format!("启动更新助手失败：{e}"))?;
+    // 事件已发出、更新助手已独立存活；将死的应用无法完成第 7 步。
     std::process::exit(0);
 }
 
@@ -300,13 +544,14 @@ mod tests {
               {"name":"TripoSR-Lite-Data.7z.001","browser_download_url":"https://x/001","size":2},
               {"name":"TripoSR-Lite-Data.7z.002","browser_download_url":"https://x/002","size":3},
               {"name":"SHA256SUMS","browser_download_url":"https://x/sums","size":4},
+              {"name":"SHA256SUMS.sig","browser_download_url":"https://x/sums.sig","size":5},
               {"name":"app-v0.2.0.zip","browser_download_url":"https://x/zip","size":5}
             ]
         }"#;
         let release: GhRelease = serde_json::from_str(json).unwrap();
         let info = resolve_assets(release).unwrap();
         assert_eq!(info.version, "0.2.0");
-        assert_eq!(info.assets.len(), 4); // setup + 两卷 + sums，增量 zip 被忽略
+        assert_eq!(info.assets.len(), 5); // setup + 两卷 + sums + sig，增量 zip 被忽略
         assert_eq!(info.notes, "notes");
     }
 
@@ -317,6 +562,20 @@ mod tests {
         )
         .unwrap();
         assert!(resolve_assets(release).is_err());
+    }
+
+    #[test]
+    fn release_trust_root_requires_signature_asset() {
+        assert!(RELEASE_ALLOWED_SIGNER.starts_with("family-release-2026 ssh-ed25519 "));
+        assert_eq!(SUMS_SIG_NAME, "SHA256SUMS.sig");
+    }
+
+    #[test]
+    fn verifies_real_signature_when_fixture_present() {
+        let Ok(dir) = std::env::var("TRIPOSR_TEST_SIG_DIR") else {
+            return;
+        };
+        verify_sums_signature(Path::new(&dir)).expect("真实签名应通过校验");
     }
 
     #[test]
@@ -333,9 +592,47 @@ mod tests {
         .unwrap();
         let mut hashes = HashMap::new();
         hashes.insert("TripoSR-Lite-Data.7z.001".to_string(), expected);
-        assert!(verify_checksums(&dir, &hashes).is_ok());
+        assert!(verify_checksums_file(&dir, &hashes).is_ok());
         hashes.insert("TripoSR-Lite-Data.7z.001".to_string(), "deadbeef".to_string());
-        assert!(verify_checksums(&dir, &hashes).is_err());
+        assert!(verify_checksums_file(&dir, &hashes).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn family_update_base_accepts_https_and_loopback_only() {
+        assert_eq!(
+            family_normalize_base(" https://mirror.example/family/ "),
+            Some("https://mirror.example/family".to_string())
+        );
+        assert_eq!(
+            family_normalize_base("http://localhost:9000"),
+            Some("http://localhost:9000".to_string())
+        );
+        assert!(family_normalize_base("http://evil.example").is_none());
+        assert!(family_normalize_base("https://x/../y").is_none());
+        assert!(family_normalize_base("https://x/a b").is_none());
+    }
+
+    #[test]
+    fn disk_space_precheck_rejects_impossible_request() {
+        let dir = std::env::temp_dir().join(format!("triposr-space-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(ensure_disk_space(&dir, 1).is_ok());
+        let error = ensure_disk_space(&dir, u64::MAX).unwrap_err().to_string();
+        assert!(error.contains("磁盘空间不足"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sha256_path_matches_known_vector() {
+        let dir = std::env::temp_dir().join(format!("triposr-hash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("abc.bin");
+        std::fs::write(&path, b"abc").unwrap();
+        assert_eq!(
+            sha256_path(&path).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
