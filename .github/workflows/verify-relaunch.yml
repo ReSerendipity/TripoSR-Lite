@@ -22,7 +22,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout (gh CLI needs git repo context)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Resolve version from tag
         id: target
@@ -46,13 +46,39 @@ jobs:
           $patterns = @(
             "TripoSR-Lite-Setup-v$ver.exe",
             "TripoSR-Lite-Data.7z.*",
-            "SHA256SUMS"
+            "SHA256SUMS",
+            "SHA256SUMS.sig"
           )
           foreach ($pattern in $patterns) {
             gh release download $tag --repo "${{ github.repository }}" --pattern $pattern --dir 'dist/verify'
             if ($LASTEXITCODE -ne 0) { throw "下载失败: $pattern" }
           }
           Get-ChildItem 'dist/verify' | Select-Object Name, Length | Format-Table
+
+      - name: Verify release signature
+        shell: pwsh
+        run: |
+          $sums = 'dist/verify/SHA256SUMS'
+          $sig = 'dist/verify/SHA256SUMS.sig'
+          if (-not (Test-Path -LiteralPath $sig)) { throw "未见 SHA256SUMS.sig，拒绝未签名发布" }
+          $allowed = Join-Path $env:RUNNER_TEMP 'allowed_signers'
+          'family-release-2026 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMGlF9rRXZkJ8wXwa/cRV/5xYMHZAKx7f1EV0R/OLacl family-release-2026' |
+            Set-Content -LiteralPath $allowed -Encoding utf8
+          $psi = [Diagnostics.ProcessStartInfo]::new()
+          $psi.FileName = 'ssh-keygen.exe'
+          $psi.Arguments = "-Y verify -f `"$allowed`" -I family-release-2026 -n family-release -s `"$sig`" -"
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardInput = $true
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $p = [Diagnostics.Process]::Start($psi)
+          $bytes = [IO.File]::ReadAllBytes($sums)
+          $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+          $p.StandardInput.Close()
+          $err = $p.StandardError.ReadToEnd()
+          $p.WaitForExit()
+          if ($p.ExitCode -ne 0) { throw "SHA256SUMS 签名验证失败: $err" }
+          Write-Host "PASS: SHA256SUMS 签名有效"
 
       - name: Verify SHA256SUMS
         shell: pwsh
