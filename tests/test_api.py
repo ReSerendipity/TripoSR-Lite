@@ -163,11 +163,16 @@ def test_static_ui_and_threejs_are_served(client):
     assert "DEMO" in app_js.text
     assert "function updateExportNote()" in app_js.text
     assert "导出前体检" in app_js.text
+    assert "encodeURI(state.objectUrl)" in app_js.text
 
     three = client.get("/assets/vendor/three.module.js")
     assert three.status_code == 200
     assert len(three.content) > 100_000
     assert b"THREE" in three.content
+
+    three_core = client.get("/assets/vendor/three.core.js")
+    assert three_core.status_code == 200
+    assert b"crypto.getRandomValues( bytes )" in three_core.content
 
     controls = client.get("/assets/vendor/OrbitControls.js")
     assert controls.status_code == 200
