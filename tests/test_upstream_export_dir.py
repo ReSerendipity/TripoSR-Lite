@@ -11,11 +11,16 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 RUN_PY = (
     Path(__file__).resolve().parents[1]
     / "external"
     / "TripoSR"
     / "run.py"
+)
+requires_upstream = pytest.mark.skipif(
+    not RUN_PY.is_file(), reason="external/TripoSR 第三方检出不入库"
 )
 
 
@@ -34,6 +39,7 @@ def _image_loop(tree: ast.Module) -> ast.For:
     raise AssertionError("for i, image_path in ... loop not found in run.py")
 
 
+@requires_upstream
 def test_per_image_dir_created_before_no_remove_bg_branch() -> None:
     tree = ast.parse(RUN_PY.read_text(encoding="utf-8"))
     loop = _image_loop(tree)
@@ -66,6 +72,7 @@ def test_per_image_dir_created_before_no_remove_bg_branch() -> None:
     )
 
 
+@requires_upstream
 def test_no_remove_bg_branch_has_no_own_makedirs() -> None:
     """Guard against reintroducing the branch-local creation that caused the bug."""
     tree = ast.parse(RUN_PY.read_text(encoding="utf-8"))
