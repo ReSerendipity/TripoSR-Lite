@@ -37,6 +37,7 @@ from app.integrated_app.cli_output import (  # noqa: E402
     emit_warning,
     end_json_mode,
 )
+from app.integrated_app.family_cli import handle_meta_command  # noqa: E402
 from app.integrated_app.cli_remote import (  # noqa: E402
     RemoteError,
     discover_server,
@@ -92,6 +93,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--log-level", default="warning", choices=["critical", "error", "warning", "info", "debug"])
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p_help = sub.add_parser("help", help="输出完整命令树；--json 输出机器可读契约")
+    p_help.add_argument("command_path", nargs="*", help="要查看的子命令路径，如 mesh export")
+    sub.add_parser("doctor", help="环境自检：Python/版本源/数据目录/磁盘/端口/发布工具链")
 
     sub.add_parser("probe", help="模型与环境就绪状态（不下载权重）")
 
@@ -335,9 +340,25 @@ def _dispatch(args: argparse.Namespace, as_json: bool, command: str) -> int:
     return EXIT_USAGE_ERROR
 
 
+def _force_utf8_streams() -> None:
+    """Windows CI 的管道默认按 cp1252 编码，中文提示会抛 UnicodeEncodeError。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
     """入口：管理 JSON 模式的 stdout 隔离生命周期。"""
+    _force_utf8_streams()
     raw = list(sys.argv[1:] if argv is None else argv)
+    meta = handle_meta_command(raw, build_parser(), prog="triposr", port=7861)
+    if meta is not None:
+        return meta
     as_json = "--json" in raw
     if as_json:
         raw = [arg for arg in raw if arg != "--json"]

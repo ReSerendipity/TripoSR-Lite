@@ -23,6 +23,7 @@ from .adapter import (
 )
 from .imaging import ImageInfo
 from .meshes import MeshRecord, utc_now
+from .family_task_store import SQLiteTaskStore, TaskRecord
 from .store import MeshStore
 
 STAGE_LABELS: dict[str, tuple[str, float]] = {
@@ -118,6 +119,7 @@ class JobManager:
         demo_record: MeshRecord,
         timeout_s: int | None = None,
         generator: Generator | None = None,
+        task_store: SQLiteTaskStore | None = None,
     ) -> None:
         self.adapter = adapter
         self.store = store
@@ -126,6 +128,73 @@ class JobManager:
         self._generator = generator
         self._lock = threading.RLock()
         self._jobs: dict[str, Job] = {}
+        root = getattr(self.store, "root", None)
+        self._task_store = task_store or (SQLiteTaskStore(root.parent / "tasks.sqlite3") if root else None)
+        self._restore_from_store()
+
+    def _restore_from_store(self) -> None:
+        """TRI-01：只凭磁盘网格与 meta 恢复可导出的 DONE 任务。"""
+        if not hasattr(self.store, "records"):
+            return
+        for record in self.store.records():
+            job_id = record.job_id
+            if not job_id or job_id in self._jobs:
+                continue
+            self._jobs[job_id] = Job(
+                id=job_id,
+                status=JobStatus.DONE,
+                image={},
+                created_at=record.created_at,
+                updated_at=record.created_at,
+                message="从磁盘恢复：网格已落盘，可继续预览/导出。",
+                stage="done",
+                stage_label=STAGE_LABELS["done"][0],
+                progress=1.0,
+                mesh_id=record.id,
+                demo=record.is_demo,
+            )
+            self._mirror(self._jobs[job_id])
+
+    def _mirror(self, job: Job) -> None:
+        """FAM-02：把任务镜像到统一 TaskStore；网格事实源仍是 MeshStore。"""
+        if self._task_store is None:
+            return
+        status = {
+            JobStatus.QUEUED: "pending",
+            JobStatus.RUNNING: "running",
+            JobStatus.NOT_READY: "failed",
+            JobStatus.DONE: "done",
+            JobStatus.FAILED: "failed",
+            JobStatus.TIMEOUT: "failed",
+            JobStatus.CANCEL_REQUESTED: "running",
+            JobStatus.CANCELLED: "cancelled",
+        }.get(job.status, "failed")
+        artifacts = [{"mesh_id": job.mesh_id, "kind": "mesh"}] if job.mesh_id else []
+        try:
+            self._task_store.upsert(
+                TaskRecord(
+                    task_id=job.id,
+                    kind="triposr",
+                    status=status,
+                    stage=job.stage,
+                    message=job.message or job.stage_label,
+                    progress=job.progress,
+                    created_at=job.created_at,
+                    finished_at=job.updated_at if job.status.terminal else None,
+                    error_code=job.error_code or "",
+                    error_detail=job.error_detail,
+                    artifacts=artifacts,
+                    params={"image": job.image, "timeout_s": job.timeout_s},
+                    meta={
+                        "stage_label": job.stage_label,
+                        "demo": job.demo,
+                        "duration_s": job.duration_s,
+                        "timings": job.timings,
+                    },
+                )
+            )
+        except Exception:  # noqa: BLE001 - index must not break inference
+            return
 
     # ------------------------------------------------------------------ creation
     def _new_job(self, image: ImageInfo) -> Job:
@@ -156,6 +225,7 @@ class JobManager:
         job.error_detail = {"reasons": probe_reasons}
         with self._lock:
             self._jobs[job.id] = job
+        self._mirror(job)
         return job
 
     def submit(self, image: ImageInfo, image_bytes: bytes) -> Job:
@@ -166,6 +236,7 @@ class JobManager:
         job = self._new_job(image)
         with self._lock:
             self._jobs[job.id] = job
+        self._mirror(job)
         thread = threading.Thread(
             target=self._run,
             args=(job, image_bytes),
@@ -181,6 +252,7 @@ class JobManager:
             for key, value in changes.items():
                 setattr(job, key, value)
             job.updated_at = utc_now()
+        self._mirror(job)
 
     def _run(self, job: Job, image_bytes: bytes) -> None:
         started = time.monotonic()
@@ -291,6 +363,27 @@ class JobManager:
         with self._lock:
             return self._jobs.get(job_id)
 
+    def list_page(
+        self,
+        offset: int = 0,
+        limit: int = 50,
+        *,
+        status: str | None = None,
+        query: str | None = None,
+    ) -> dict:
+        """FAM-02：统一任务分页视图，数据来自 SQLite 镜像。"""
+        if self._task_store is not None:
+            return self._task_store.list_page(offset, limit, status=status, kind="triposr", query=query)
+        jobs = sorted(self._jobs.values(), key=lambda item: item.created_at, reverse=True)
+        total = len(jobs)
+        page = jobs[max(0, offset) : max(0, offset) + max(1, min(limit, 500))]
+        return {
+            "items": [job.as_dict() for job in page],
+            "total": total,
+            "offset": max(0, offset),
+            "limit": max(1, min(limit, 500)),
+        }
+
     def cancel(self, job_id: str) -> Job | None:
         job = self.get(job_id)
         if job is None:
@@ -306,6 +399,7 @@ class JobManager:
                 job.status = JobStatus.CANCEL_REQUESTED
                 job.message = "已请求取消，等待当前阶段结束。"
             job.updated_at = utc_now()
+        self._mirror(job)
         return job
 
     def count(self) -> int:
