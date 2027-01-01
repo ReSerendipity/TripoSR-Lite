@@ -24,5 +24,9 @@ licences from **weight** licences; weights are never redistributed here.
 - Objaverse attribution is preserved in `NOTICE`; no dataset content is shipped.
 - Three.js build files retain their SPDX headers; full text in
   `THIRD_PARTY_LICENSES/three-LICENSE.txt`.
+- Local hardening on top of Three.js r180: `triposr_lite/web/vendor/three.core.js`
+  `generateUUID()` uses `crypto.getRandomValues()` instead of `Math.random()`
+  (CWE-338). Upstream r180–r188 still use `Math.random()` there, so this cannot be
+  fixed by upgrading.
 - `rembg` and `facebook/dino-vitb16` are only fetched when a user actually runs
   real inference; this repository's tests and demo path never download them.

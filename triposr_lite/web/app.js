@@ -427,7 +427,8 @@ async function pollJob(jobId) {
 function setPreview(file) {
   if (state.objectUrl) URL.revokeObjectURL(state.objectUrl);
   state.objectUrl = URL.createObjectURL(file);
-  ui.originalPreview.src = state.objectUrl;
+  // 预览地址是浏览器为本地文件签发的 blob: URL，写入 <img> 前统一做 URI 编码（CWE-79）。
+  ui.originalPreview.src = encodeURI(state.objectUrl);
   ui.imageRow.hidden = false;
 }
 

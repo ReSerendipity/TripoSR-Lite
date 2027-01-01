@@ -1824,19 +1824,26 @@ const RAD2DEG = 180 / Math.PI;
  */
 function generateUUID() {
 
-	// http://stackoverflow.com/questions/105034/how-to-create-a-guid-uuid-in-javascript/21963136#21963136
+	// TripoSR-Lite local hardening: generate v4 UUIDs from the platform CSPRNG instead of
+	// Math.random() (CWE-338, CodeQL js/insecure-randomness). crypto.getRandomValues() is
+	// synchronous and available in every browser context, unlike crypto.randomUUID().
 
-	const d0 = Math.random() * 0xffffffff | 0;
-	const d1 = Math.random() * 0xffffffff | 0;
-	const d2 = Math.random() * 0xffffffff | 0;
-	const d3 = Math.random() * 0xffffffff | 0;
-	const uuid = _lut[ d0 & 0xff ] + _lut[ d0 >> 8 & 0xff ] + _lut[ d0 >> 16 & 0xff ] + _lut[ d0 >> 24 & 0xff ] + '-' +
-			_lut[ d1 & 0xff ] + _lut[ d1 >> 8 & 0xff ] + '-' + _lut[ d1 >> 16 & 0x0f | 0x40 ] + _lut[ d1 >> 24 & 0xff ] + '-' +
-			_lut[ d2 & 0x3f | 0x80 ] + _lut[ d2 >> 8 & 0xff ] + '-' + _lut[ d2 >> 16 & 0xff ] + _lut[ d2 >> 24 & 0xff ] +
-			_lut[ d3 & 0xff ] + _lut[ d3 >> 8 & 0xff ] + _lut[ d3 >> 16 & 0xff ] + _lut[ d3 >> 24 & 0xff ];
+	const bytes = new Uint8Array( 16 );
+	crypto.getRandomValues( bytes );
 
-	// .toLowerCase() here flattens concatenated strings to save heap memory space.
-	return uuid.toLowerCase();
+	bytes[ 6 ] = ( bytes[ 6 ] & 0x0f ) | 0x40; // version 4
+	bytes[ 8 ] = ( bytes[ 8 ] & 0x3f ) | 0x80; // RFC 4122 variant
+
+	let uuid = '';
+
+	for ( let i = 0; i < 16; i ++ ) {
+
+		if ( i === 4 || i === 6 || i === 8 || i === 10 ) uuid += '-';
+		uuid += _lut[ bytes[ i ] ];
+
+	}
+
+	return uuid;
 
 }
 
